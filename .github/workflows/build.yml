@@ -1,0 +1,66 @@
+name: Build VseeCast
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    name: Android TV app (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build release APK
+        working-directory: android
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/release/app-release.apk VseeCast.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VseeCast-apk
+          path: VseeCast.apk
+
+  sender:
+    name: Windows sender (EXE)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build EXE
+        run: |
+          pip install pyinstaller
+          pyinstaller --onefile --noconsole --name VseeCastSender sender/vseecast_sender.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VseeCastSender-exe
+          path: dist/VseeCastSender.exe
+
+  release:
+    name: Publish release
+    needs: [apk, sender]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: VseeCast build ${{ github.run_number }}
+          make_latest: true
+          files: |
+            VseeCast.apk
+            VseeCastSender.exe
