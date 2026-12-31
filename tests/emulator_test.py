@@ -49,7 +49,7 @@ def tap(text, wait=20):
             adb("shell", "input", "tap", str((a + c) // 2), str((b + d) // 2))
             return True
         time.sleep(1)
-    print("  not on screen:", text, flush=True)
+    print("  not on screen:", text, "| saw:", [t for t in re.findall(r'text="([^"]+)"', x)][:12], flush=True)
     return False
 
 
@@ -64,6 +64,13 @@ def http_req(path, pin=None, method="GET", port=7890, body=b""):
         return e.code, e.read().decode()
     except Exception as e:
         return 0, repr(e)
+
+
+def colour(p):
+    """Average saturation of the last second: high for the test video, low for our home screen."""
+    o = sh("ffmpeg", "-v", "error", "-i", p, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.SATAVG:file=-", "-an", "-f", "null", "-")
+    v = [float(x) for x in re.findall(r"SATAVG=([\d.]+)", o)]
+    return sum(v[-8:]) / max(1, len(v[-8:]))
 
 
 def record(name, pin, secs):
@@ -120,13 +127,15 @@ for _ in range(20):
 print(http_req("/info", port=7878))
 p, st = record("moving-video", pin, 12)
 check("moving video", int(st.get("video", {}).get("nb_read_frames", 0)) > 40, st.get("video", {}).get("nb_read_frames"))
+home_colour = colour(f"{OUT}/still-screen.mp4")
+check("picture follows the screen", colour(p) > home_colour + 20, f"{home_colour:.0f} -> {colour(p):.0f}")
 if sdk >= 29:
     m = re.search(r"max_volume: (-?[\d.]+)", sh("ffmpeg", "-i", p, "-af", "volumedetect", "-vn", "-f", "null", "-"))
     check("sound is captured", bool(m) and float(m[1]) > -50, m and m[1])
 else:
     check("no sound track before Android 10", "audio" not in st)
 err = sh("ffmpeg", "-v", "error", "-i", p, "-f", "null", "-")
-err = "\n".join(l for l in err.splitlines() if "to muxer" not in l)  # ffmpeg's own output rounding
+err = "\n".join(l for l in err.splitlines() if "to muxer" not in l and "Last message repeated" not in l)  # ffmpeg's own output rounding
 check("stream decodes without errors", not err.strip(), err[:200])
 
 for k in ("back", "home", "volup", "playpause") + (("down", "right", "ok") if sdk >= 33 else ()):
@@ -144,9 +153,11 @@ check("tap", http_req("/api/tap?x=0.5&y=0.5", pin, "POST")[0] == 200)
 adb("logcat", "-c")
 adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(4)
 check("open viewer", tap("Watch my vSeeBox"))
-check("not-found message", tap("Enter address", 30) or tap("ENTER ADDRESS", 5))
-time.sleep(2); adb("shell", "input", "text", "127.0.0.1"); adb("shell", "input", "keyevent", "111"); time.sleep(1); tap("OK", 10)
-time.sleep(4); adb("shell", "input", "text", pin); shot("4-pin"); adb("shell", "input", "keyevent", "111"); time.sleep(1); tap("OK", 10)
+time.sleep(5); x = ui()
+if "PIN shown" not in x:
+    check("not-found message", tap("Enter address") or tap("ENTER ADDRESS", 5))
+    time.sleep(2); adb("shell", "input", "text", "127.0.0.1"); adb("shell", "input", "keyevent", "66"); time.sleep(5)
+shot("4-pin"); adb("shell", "input", "text", pin); adb("shell", "input", "keyevent", "66")
 time.sleep(12); shot("5-viewer")
 check("viewer shows the stream", "viewer: first frame" in adb("logcat", "-d", "-s", "VseeCast"))
 adb("shell", "input", "keyevent", "82"); time.sleep(2); shot("6-viewer-remote")
@@ -155,8 +166,8 @@ shots = sorted(f for f in os.listdir(OUT) if f.endswith(".png") and os.path.gets
 if shots:  # small contact sheet in the log, for a quick look without downloading
     args = [x for f in shots for x in ("-i", f"{OUT}/{f}")]
     n = len(shots)
-    graph = "".join(f"[{i}]scale=-2:360,setsar=1,format=yuv420p[a{i}];" for i in range(n))
-    graph += "".join(f"[a{i}]" for i in range(n)) + (f"hstack=inputs={n}" if n > 1 else "null")
+    graph = "".join(f"[{i}]scale=640:360:force_original_aspect_ratio=decrease,pad=640:360,setsar=1,format=yuv420p[a{i}];" for i in range(n))
+    graph += "".join(f"[a{i}]" for i in range(n)) + (f"concat=n={n},tile=3x{(n + 2) // 3}" if n > 1 else "null")
     print(sh("ffmpeg", "-y", "-v", "error", *args, "-filter_complex", graph, "-q:v", "6", "-frames:v", "1", "sheet.jpg"))
     import base64
     print("SHOTS " + " ".join(shots))

@@ -179,6 +179,13 @@ class ViewerActivity : Activity() {
             .setPositiveButton("OK") { _, _ -> done(e.text.toString().trim()) }
             .setNegativeButton("Close") { _, _ -> finish() }
             .setOnCancelListener { finish() })
+        e.setOnEditorActionListener { _, _, ev ->
+            if (ev == null || ev.action == KeyEvent.ACTION_DOWN) {
+                dialog?.dismiss()
+                done(e.text.toString().trim())
+            }
+            true
+        }
         e.requestFocus()
     }
 

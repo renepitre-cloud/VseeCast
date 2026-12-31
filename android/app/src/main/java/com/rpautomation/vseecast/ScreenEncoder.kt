@@ -70,6 +70,13 @@ class ScreenEncoder(
         }
     }
 
+    // Fields, not locals: OpenGL only keeps the raw address, so these must not be garbage collected.
+    private val corners = floats(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+    private val texCorners = floats(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
+
+    private fun floats(vararg f: Float) = ByteBuffer.allocateDirect(f.size * 4).order(ByteOrder.nativeOrder())
+        .asFloatBuffer().apply { put(f); position(0) }
+
     private lateinit var glThread: Thread
     private lateinit var drainThread: Thread
 
@@ -168,15 +175,13 @@ class ScreenEncoder(
         }
         GLES20.glLinkProgram(program)
         GLES20.glUseProgram(program)
-        fun quad(vararg f: Float) = ByteBuffer.allocateDirect(f.size * 4).order(ByteOrder.nativeOrder())
-            .asFloatBuffer().apply { put(f); position(0) }
         val pos = GLES20.glGetAttribLocation(program, "p")
         val uv = GLES20.glGetAttribLocation(program, "t")
         val mat = GLES20.glGetUniformLocation(program, "m")
         GLES20.glEnableVertexAttribArray(pos)
-        GLES20.glVertexAttribPointer(pos, 2, GLES20.GL_FLOAT, false, 0, quad(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
+        GLES20.glVertexAttribPointer(pos, 2, GLES20.GL_FLOAT, false, 0, corners)
         GLES20.glEnableVertexAttribArray(uv)
-        GLES20.glVertexAttribPointer(uv, 2, GLES20.GL_FLOAT, false, 0, quad(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f))
+        GLES20.glVertexAttribPointer(uv, 2, GLES20.GL_FLOAT, false, 0, texCorners)
         GLES20.glViewport(0, 0, width, height)
 
         val pending = AtomicInteger(0)
@@ -207,6 +212,7 @@ class ScreenEncoder(
                 }
                 if (fresh) { st.getTransformMatrix(m); haveFrame = true }
                 if (!haveFrame || (!fresh && now - lastDraw < IDLE_NS)) continue
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 GLES20.glUniformMatrix4fv(mat, 1, false, m, 0)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                 EGLExt.eglPresentationTimeANDROID(display, surface, now)
