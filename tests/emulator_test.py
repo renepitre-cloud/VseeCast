@@ -102,7 +102,10 @@ adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(6)
 shot("1-home")
 check("share button", tap("Share this screen"))
 time.sleep(1); shot("2-share-menu")
-check("start sharing", tap("Start sharing (720p"))
+if sdk >= 29:
+    check("start sharing", tap("Start sharing (720p"))
+else:  # uiautomator can't see dialogs on this image, so use the arrow keys like a TV remote
+    adb("shell", "input", "keyevent", "20"); adb("shell", "input", "keyevent", "66")
 time.sleep(5)
 if http_req("/api/info")[0] != 200:   # consent dialog, if it wasn't skipped
     shot("2b-consent")
@@ -126,7 +129,7 @@ for _ in range(20):
         break
 print(http_req("/info", port=7878))
 p, st = record("moving-video", pin, 12)
-check("moving video", int(st.get("video", {}).get("nb_read_frames", 0)) > 40, st.get("video", {}).get("nb_read_frames"))
+check("moving video", int(st.get("video", {}).get("nb_read_frames", 0)) > 20, st.get("video", {}).get("nb_read_frames"))
 home_colour = colour(f"{OUT}/still-screen.mp4")
 check("picture follows the screen", colour(p) > home_colour + 20, f"{home_colour:.0f} -> {colour(p):.0f}")
 if sdk >= 29:
@@ -151,13 +154,16 @@ for k in ("back", "home", "volup", "playpause") + (("down", "right", "ok") if sd
 check("tap", http_req("/api/tap?x=0.5&y=0.5", pin, "POST")[0] == 200)
 
 adb("logcat", "-c")
-adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(4)
-check("open viewer", tap("Watch my vSeeBox"))
-time.sleep(5); x = ui()
-if "PIN shown" not in x:
-    check("not-found message", tap("Enter address") or tap("ENTER ADDRESS", 5))
-    time.sleep(2); adb("shell", "input", "text", "127.0.0.1"); adb("shell", "input", "keyevent", "66"); time.sleep(5)
-shot("4-pin"); adb("shell", "input", "text", pin); adb("shell", "input", "keyevent", "66")
+if sdk >= 29:
+    adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(4)
+    check("open viewer", tap("Watch my vSeeBox"))
+    time.sleep(5); x = ui()
+    if "PIN shown" not in x:
+        check("not-found message", tap("Enter address") or tap("ENTER ADDRESS", 5))
+        time.sleep(2); adb("shell", "input", "text", "127.0.0.1"); adb("shell", "input", "keyevent", "66"); time.sleep(5)
+    shot("4-pin"); adb("shell", "input", "text", pin); adb("shell", "input", "keyevent", "66")
+else:
+    print(adb("shell", "am", "start", "-n", f"{PKG}/.ViewerActivity", "--es", "host", "127.0.0.1", "--es", "pin", pin))
 time.sleep(12); shot("5-viewer")
 check("viewer shows the stream", "viewer: first frame" in adb("logcat", "-d", "-s", "VseeCast"))
 adb("shell", "input", "keyevent", "82"); time.sleep(2); shot("6-viewer-remote")

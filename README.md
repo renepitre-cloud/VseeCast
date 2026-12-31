@@ -70,6 +70,20 @@ python vseecast_sender.py --library "D:\Videos"
 
 Pick an audio device in **Sound**. To send what the PC is playing, enable **Stereo Mix** (Control Panel → Sound → Recording → right-click → Show disabled devices) or install a virtual audio cable (e.g. VB-CABLE) and pick it.
 
+## Watch and control the vSeeBox from a phone, Firestick or PC
+
+1. On the box, open **VseeCast**, choose **Share this screen**, then **Start sharing**. Accept Android's prompts. The screen shows a PIN and an address.
+2. On a **phone or Firestick**, install the same `VseeCast.apk`, choose **Watch my vSeeBox** and enter the PIN once. On a **PC**, open `http://<box-ip>:7890` in Chrome or Edge.
+3. For the remote buttons, turn on **VseeCast remote control** under Accessibility on the box (**Sharing options > Set up remote control**).
+
+- Firestick remote: arrows, OK, Back and play/pause go to the box. **Hold Back** to leave. **Menu** opens the extra buttons.
+- Android asks again after the box restarts, so start sharing again then.
+- Apps that block screen capture show a black picture, and apps that block audio capture are silent. That is the app's choice and VseeCast doesn't work around it.
+- Sound needs Android 10+, and arrow buttons need Android 13+, on the *shared* device.
+- Everything stays on your home network. Don't forward port 7890 on your router: the connection isn't encrypted.
+
+Ports: 7890 (TCP: picture, page and remote) and 7891 (UDP: finding the box).
+
 ## Control API (for your other apps)
 
 You can drive the TV app from anything on the network:
