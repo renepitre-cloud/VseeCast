@@ -97,8 +97,12 @@ sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30
 srv = http.server.ThreadingHTTPServer(("0.0.0.0", 8000), functools.partial(http.server.SimpleHTTPRequestHandler, directory="."))
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 
+# A slow emulator can show "System UI isn't responding" right after booting; that isn't our app.
+adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+time.sleep(15)
+tap("Wait", 3)
 adb("logcat", "-c")
-adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(6)
+adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(8)
 shot("1-home")
 check("share button", tap("Share this screen"))
 time.sleep(1); shot("2-share-menu")
