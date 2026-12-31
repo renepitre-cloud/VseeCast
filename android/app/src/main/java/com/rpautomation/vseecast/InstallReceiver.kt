@@ -9,6 +9,28 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 
 class InstallReceiver : BroadcastReceiver() {
+
+    companion object {
+        private var waiting: Intent? = null
+
+        /** Shows the confirm screen now, or as soon as VseeCast is next on the TV. */
+        fun showWaiting() {
+            val confirm = waiting ?: return
+            val screen = MainActivity.screenContext()
+            if (screen == null) {
+                VLog.add("Install: open VseeCast on the TV to see the confirm screen")
+                return
+            }
+            waiting = null
+            try {
+                screen.startActivity(confirm)
+                VLog.add("Install: waiting for you to confirm on the box")
+            } catch (e: RuntimeException) {
+                VLog.add("Install: couldn't show the confirm screen (${e.message})")
+            }
+        }
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
         val pkg = intent.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME) ?: "app"
@@ -19,13 +41,8 @@ class InstallReceiver : BroadcastReceiver() {
                 @Suppress("DEPRECATION")
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 if (confirm != null) {
-                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    try {
-                        context.startActivity(confirm)
-                        VLog.add("Install: waiting for you to confirm on the box")
-                    } catch (e: Exception) {
-                        VLog.add("Install: couldn't show the confirm screen (${e.message})")
-                    }
+                    waiting = confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    showWaiting()
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> VLog.add("Install: success ($pkg)")

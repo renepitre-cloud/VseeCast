@@ -129,6 +129,56 @@ check("manage info answers", http_req("/api/info", port=7882)[0] == 200)
 check("manage apps refused without PIN", http_req("/api/apps", port=7882)[0] == 401)
 mcode, mbody = http_req("/api/apps", pin, port=7882)
 check("manage apps with PIN lists apps", mcode == 200 and '"apps"' in mbody, mbody[:120])
+
+# A tiny app with no code, to see the real install and uninstall prompts.
+def dummy_apk():
+    import glob
+    root = os.environ["ANDROID_HOME"]
+    tools = sorted(glob.glob(f"{root}/build-tools/*"))[-1]
+    jar = sorted(glob.glob(f"{root}/platforms/android-*/android.jar"))[-1]
+    open("dummy.xml", "w").write('<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.dummy" '
+        'android:versionCode="1" android:versionName="1"><uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>'
+        '<application android:label="Dummy" android:hasCode="false"/></manifest>')
+    print(sh(f"{tools}/aapt2", "link", "-o", "dummy.apk", "--manifest", "dummy.xml", "-I", jar))
+    print(sh("keytool", "-genkeypair", "-keystore", "d.jks", "-storepass", "dummy1", "-alias", "d", "-keyalg", "RSA", "-dname", "CN=d"))
+    print(sh(f"{tools}/apksigner", "sign", "--ks", "d.jks", "--ks-pass", "pass:dummy1", "dummy.apk"))
+    return open("dummy.apk", "rb").read()
+
+
+def focus():
+    return " ".join(re.findall(r"mCurrentFocus=.*|mFocusedApp=.*|m?[Rr]esumedActivity.*", adb("shell", "dumpsys", "window") + adb("shell", "dumpsys", "activity", "activities")))
+
+
+def installed():
+    return "com.example.dummy" in adb("shell", "pm", "list", "packages", "com.example.dummy")
+
+
+apk = dummy_apk()
+adb("shell", "appops", "set", PKG, "REQUEST_INSTALL_PACKAGES", "deny")
+c, b = http_req("/api/install?name=dummy.apk", pin, "POST", port=7882, body=apk)
+check("explains when installs aren't allowed yet", c == 409 and "allow VseeCast" in b, b)
+time.sleep(4); shot("0-allow-installs")
+adb("shell", "appops", "set", PKG, "REQUEST_INSTALL_PACKAGES", "allow")
+adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(5)
+c, b = http_req("/api/install?name=dummy.apk", pin, "POST", port=7882, body=apk)
+check("install accepted", c == 200, b)
+time.sleep(6); shot("0-install-prompt")
+check("install prompt is on screen", "packageinstaller" in focus().lower(), focus()[:200])
+if sdk >= 29:
+    tap("Install", 10) or tap("INSTALL", 5)
+    time.sleep(8); check("app installed after confirming", installed())
+else:
+    adb("install", "dummy.apk")
+adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(5)
+c, b = http_req("/api/uninstall?pkg=com.example.dummy", pin, "POST", port=7882)
+check("uninstall accepted", c == 200, b)
+time.sleep(5); shot("0-uninstall-prompt")
+check("uninstall prompt is on screen", "uninstall" in focus().lower(), focus()[:200])
+if sdk >= 29:
+    tap("OK", 10) or tap("Uninstall", 5)
+    time.sleep(6); check("app removed after confirming", not installed())
+adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(5)
+print("  VseeCast log:", http_req("/api/log", pin, port=7882)[1][-900:])
 check("manage install needs POST", http_req("/api/install", pin, port=7882)[0] == 405)
 
 _, st = record("still-screen", pin, 8)

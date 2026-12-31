@@ -50,6 +50,15 @@ class MainActivity : Activity() {
         const val DISCOVERY_PORT = 7879
         const val MANAGE_PORT = 7882
         const val VERSION = "1.6"
+        private const val OPEN_FIRST = "Open VseeCast on the TV first, so the box can show its confirm screen. Then try again."
+
+        @Volatile private var front: MainActivity? = null
+
+        /**
+         * Something Android lets open a new screen: VseeCast while it's showing, or the remote
+         * control service. Anything else is silently ignored by Android 10 and newer.
+         */
+        fun screenContext(): Context? = front ?: RemoteControlService.instance
         private const val PREF_SERVER = "library_server"
         private const val REQUEST_CAPTURE = 1
         private const val REQUEST_SOUND = 2
@@ -197,7 +206,7 @@ class MainActivity : Activity() {
 
         override fun log(): String = VLog.dump()
 
-        override fun install(name: String, size: Long, input: InputStream): String? = try {
+        override fun install(name: String, size: Long, input: InputStream): String? = notReady() ?: try {
             VLog.add("Receiving $name (${size / 1_048_576} MB) from PC")
             val installer = packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -233,9 +242,10 @@ class MainActivity : Activity() {
             val launch = (runCatching { pm.getLeanbackLaunchIntentForPackage(pkg) }.getOrNull())
                 ?: pm.getLaunchIntentForPackage(pkg)
                 ?: return "That app has no launch screen"
+            screenContext() ?: return OPEN_FIRST
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runOnUiThread {
-                runCatching { startActivity(launch); VLog.add("Opened $pkg") }
+                runCatching { (screenContext() ?: this@MainActivity).startActivity(launch); VLog.add("Opened $pkg") }
                     .onFailure { VLog.add("Open failed: ${it.message}") }
             }
             return null
@@ -243,10 +253,11 @@ class MainActivity : Activity() {
 
         override fun uninstall(pkg: String): String? {
             if (pkg == packageName) return "VseeCast can't uninstall itself"
+            screenContext() ?: return OPEN_FIRST
             val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runOnUiThread {
-                runCatching { startActivity(intent); VLog.add("Uninstall prompt: $pkg") }
+                runCatching { (screenContext() ?: this@MainActivity).startActivity(intent); VLog.add("Uninstall prompt: $pkg") }
                     .onFailure { VLog.add("Uninstall failed: ${it.message}") }
             }
             return null
@@ -256,12 +267,15 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        front = this
+        InstallReceiver.showWaiting()
         refreshAddress()
         refreshShare()
     }
 
     override fun onPause() {
         resumed = false
+        if (front === this) front = null
         super.onPause()
     }
 
@@ -580,6 +594,26 @@ class MainActivity : Activity() {
                 }
             }
             .setNegativeButton("Close", null).show()
+    }
+
+    /** Null when an install can go ahead. Otherwise explains, and opens the setting that's needed. */
+    private fun notReady(): String? {
+        val screen = screenContext() ?: return OPEN_FIRST
+        if (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()) return null
+        VLog.add("Install: VseeCast isn't allowed to install apps yet")
+        runOnUiThread {
+            val own = Uri.parse("package:$packageName")
+            for (i in listOf(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, own),
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES), Intent(Settings.ACTION_SECURITY_SETTINGS))) {
+                try {
+                    screen.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    break
+                } catch (e: RuntimeException) {
+                    VLog.add("Settings page not available: ${i.action}")
+                }
+            }
+        }
+        return "On the box, allow VseeCast to install unknown apps (Settings > Apps > Security > Unknown sources), then send the APK again."
     }
 
     // ------------------------------------------------------- ADB help
