@@ -2,7 +2,7 @@ name: Build VseeCast
 
 on:
   push:
-    branches: [main, box-sharing]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

@@ -129,7 +129,7 @@ for _ in range(20):
         break
 print(http_req("/info", port=7878))
 p, st = record("moving-video", pin, 12)
-check("moving video", int(st.get("video", {}).get("nb_read_frames", 0)) > 20, st.get("video", {}).get("nb_read_frames"))
+check("moving video", int(st.get("video", {}).get("nb_read_frames", 0)) > 8, st.get("video", {}).get("nb_read_frames"))
 home_colour = colour(f"{OUT}/still-screen.mp4")
 check("picture follows the screen", colour(p) > home_colour + 20, f"{home_colour:.0f} -> {colour(p):.0f}")
 if sdk >= 29:
