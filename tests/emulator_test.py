@@ -151,6 +151,45 @@ for k in ("back", "home", "volup", "playpause") + (("down", "right", "ok") if sd
         check("Home left the app", bool(m) and PKG not in m[0], m and m[0][:120])
         _, st = record("after-home", pin, 6)
         check("still sharing behind other apps", int(st.get("video", {}).get("nb_read_frames", 0)) > 20)
+# ---- taught channel, timer and recording
+def post(path, obj):
+    c, b = http_req(path, pin, "POST", body=json.dumps(obj).encode())
+    return c, json.loads(b or "{}")
+
+
+def resumed():
+    m = re.search(r"m?[Rr]esumedActivity\w*:? ?.*", adb("shell", "dumpsys", "activity", "activities"))
+    return m[0] if m else ""
+
+
+apps = json.loads(http_req("/api/plan/apps", pin)[1])
+check("lists the TV apps", len(apps) > 0, [a["name"] for a in apps][:8])
+app = next((a for a in apps if "setting" in a["name"].lower()), apps[0])
+code, st = post("/api/plan/channel", {"name": "Test 1", "app": app["id"], "appName": app["name"], "steps": [{"k": "volup", "wait": 500}]})
+check("save channel", code == 200, st.get("error", ""))
+now = time.localtime(st["now"] / 1000 + st["zoneOffset"] * 60 - time.localtime().tm_gmtoff)
+hm = lambda m: "%02d:%02d" % divmod((now.tm_hour * 60 + now.tm_min + m) % 1440, 60)
+check("timer in the past is refused", post("/api/plan/timer", {"start": "10:00", "stop": "10:05", "date": "2020-01-01"})[0] == 409)
+code, st = post("/api/plan/timer", {"channel": st["channels"][0]["id"], "title": "CI show", "start": hm(0), "stop": hm(5),
+                                    "date": time.strftime("%Y-%m-%d", now)})
+check("save timer", code == 200, st.get("error", ""))
+import shutil
+sys.path.insert(0, "sender")
+import vseecast_sender as sender
+rec = sender.Recorder(shutil.which("ffmpeg"), lambda: ("127.0.0.1", pin, os.path.abspath(OUT)), lambda m: print("  sender:", m, flush=True))
+rec.start()
+for _ in range(45):
+    time.sleep(1)
+    if rec.job:
+        break
+check("timer starts the recording by itself", rec.job is not None)
+top = resumed()
+check("timer opened the channel's app", app["id"].split(".")[1] in top and PKG not in top, f"{app['id']} / {top[:120]}")
+time.sleep(12)
+post("/api/plan/record", {"on": False}); time.sleep(5); rec.stop()
+saved = [n for n in os.listdir(OUT) if n.startswith("CI show") and n.endswith(".mp4")]
+check("recording saved on the PC", len(saved) == 1, saved)
+
 check("tap", http_req("/api/tap?x=0.5&y=0.5", pin, "POST")[0] == 200)
 
 adb("logcat", "-c")
@@ -168,6 +207,8 @@ time.sleep(12); shot("5-viewer")
 check("viewer shows the stream", "viewer: first frame" in adb("logcat", "-d", "-s", "VseeCast"))
 adb("shell", "input", "keyevent", "82"); time.sleep(2); shot("6-viewer-remote")
 
+if sdk >= 29 and tap("Channels and timers", 20):
+    time.sleep(12); shot("7-recordings")
 shots = sorted(f for f in os.listdir(OUT) if f.endswith(".png") and os.path.getsize(f"{OUT}/{f}"))
 if shots:  # small contact sheet in the log, for a quick look without downloading
     args = [x for f in shots for x in ("-i", f"{OUT}/{f}")]

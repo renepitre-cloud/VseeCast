@@ -43,7 +43,7 @@ class MainActivity : Activity() {
     companion object {
         const val CONTROL_PORT = 7878
         const val DISCOVERY_PORT = 7879
-        const val VERSION = "1.2"
+        const val VERSION = "1.3"
         private const val PREF_SERVER = "library_server"
         private const val REQUEST_CAPTURE = 1
         private const val REQUEST_SOUND = 2

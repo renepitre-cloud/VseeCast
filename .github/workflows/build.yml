@@ -2,7 +2,7 @@ name: Build VseeCast
 
 on:
   push:
-    branches: [main]
+    branches: [main, recording]
   workflow_dispatch:
 
 permissions:
@@ -76,6 +76,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Test the window
+        run: python tests/sender_gui_test.py
       - name: Build EXE
         run: |
           pip install pyinstaller

@@ -10,8 +10,10 @@ video{width:100%;height:100%;object-fit:contain;cursor:pointer}
 #msg{position:absolute;left:0;right:0;bottom:24px;text-align:center;pointer-events:none}
 #msg span{background:#0f2a44ee;padding:10px 18px;border-radius:8px;display:inline-block}
 #msg span:empty{display:none}
-#remote{width:244px;padding:16px;background:#0f2a44;overflow:auto;display:flex;flex-direction:column;gap:14px}
-#remote h1{font-size:18px;margin:0;overflow-wrap:anywhere}
+#side{width:320px;display:flex;flex-direction:column;background:#0f2a44;min-height:0}
+#tabs{display:flex;gap:8px;padding:12px 16px 0}#tabs button{flex:1}#tabs [aria-selected=true]{background:#1e78c8}
+.panel{flex:1;padding:16px;overflow:auto;display:flex;flex-direction:column;gap:14px}
+.panel h1{font-size:18px;margin:0;overflow-wrap:anywhere}
 .pad,.row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 button{min-height:48px;border:0;border-radius:8px;background:#1d4569;color:#fff;font:inherit;cursor:pointer}
 button:hover{background:#28608f}button:active{background:#1e88e5}
@@ -25,11 +27,23 @@ small{color:#a9c1d6;line-height:1.45}
 #login input{font-size:28px;letter-spacing:6px;text-align:center;min-height:60px}
 #err{color:#ffb4a8;min-height:1.4em}
 [hidden]{display:none!important}
-@media(max-aspect-ratio:1/1){body{flex-direction:column}#stage{flex:none;width:100%;aspect-ratio:16/9}#remote{width:100%;flex:1}}
-:fullscreen #remote{display:none}
+@media(max-aspect-ratio:1/1){body{flex-direction:column}#stage{flex:none;width:100%;aspect-ratio:16/9}#side{width:100%;flex:1}}
+.panel h2{font-size:16px;margin:10px 0 0}.panel p{margin:0;line-height:1.45}
+.item{display:flex;gap:8px;align-items:center;background:#0a1f34;border-radius:8px;padding:10px}
+.item div{flex:1;min-width:0;overflow-wrap:anywhere}.item button{min-height:40px;padding:0 12px}
+#timers,#chans,#hist{display:flex;flex-direction:column;gap:8px}.item small{display:block}.warn{color:#ffcf8a}.rec{background:#b3261e}.rec:hover{background:#cf3a31}
+label{display:flex;flex-direction:column;gap:4px;font-size:14px;color:#a9c1d6}
+select{width:100%;min-height:44px;border:1px solid #3b6a94;border-radius:8px;background:#081726;color:#fff;font:inherit;padding:0 8px}
+select:focus-visible{outline:3px solid #9fd3ff}input{color-scheme:dark}
+.form{flex-direction:column;gap:10px}.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}.days button{min-height:40px;padding:0}.days [aria-pressed=true]{background:#1e78c8}
+#teach{position:absolute;top:0;left:0;right:0;background:#1e78c8;padding:10px 14px;display:flex;gap:10px;align-items:center;z-index:2}
+#teach span{flex:1}#teach button{min-height:40px;padding:0 14px;background:#0f2a44}
 </style></head><body>
-<div id="stage"><video id="v" playsinline></video><div id="msg" role="status"><span></span></div></div>
-<div id="remote">
+<div id="stage"><div id="teach" hidden><span></span><button id="tsave">Save</button><button id="tcancel">Cancel</button></div><video id="v" playsinline></video><div id="msg" role="status"><span></span></div></div>
+<div id="side">
+<div id="tabs" role="tablist"><button role="tab" data-tab="remote" aria-selected="true">Remote</button><button role="tab" data-tab="rec" aria-selected="false">Record</button></div>
+<div id="remote" class="panel">
  <h1 id="name">VseeCast</h1>
  <div class="pad">
   <i></i><button data-k="up" aria-label="Up">▲</button><i></i>
@@ -42,6 +56,28 @@ small{color:#a9c1d6;line-height:1.45}
  <form id="type"><input id="text" placeholder="Type on the box" aria-label="Type on the box" maxlength="500" autocomplete="off"><button>Send</button></form>
  <button id="full">Full screen</button>
  <small>Keyboard: arrows, Enter = OK, Backspace = Back, H = Home, Space = play/pause, F = full screen. Click the picture to tap there.</small>
+</div>
+<div id="rec" class="panel" hidden>
+ <p id="pc"></p>
+ <button id="now" class="rec">Record now</button>
+ <h2>Timers</h2><div id="timers"></div>
+ <form id="tform" class="form">
+  <label>Channel<select id="tchan"></select></label>
+  <label>Name (optional)<input id="ttitle" maxlength="80" placeholder="Hockey game" autocomplete="off"></label>
+  <div class="two"><label>Start<input id="tstart" type="time" required></label><label>Stop<input id="tstop" type="time" required></label></div>
+  <label>Date<input id="tdate" type="date"></label>
+  <div><small>Or repeat every:</small><div class="days" id="days"></div></div>
+  <button class="ok">Add timer</button>
+ </form>
+ <h2>Channels</h2><div id="chans"></div>
+ <form id="cform" class="form">
+  <label>Channel name<input id="cname" maxlength="60" placeholder="TSN 1" autocomplete="off" required></label>
+  <label>TV app<select id="capp"></select></label>
+  <button>Teach this channel</button>
+ </form>
+ <small>Teaching: the app opens on the box. Go to the channel with the Remote buttons, then press Save. VseeCast repeats those presses when a timer starts.</small>
+ <h2>Recent</h2><div id="hist"></div>
+</div>
 </div>
 <div id="login"><form><h1>VseeCast</h1><label for="pin">Enter the PIN shown on the vSeeBox</label>
 <input id="pin" inputmode="numeric" maxlength="6" autocomplete="off" autofocus><button class="ok">Watch</button><div id="err" role="alert"></div></form></div>
@@ -60,10 +96,11 @@ $('login').firstChild.onsubmit=async e=>{
   try{
     const r=await api('/api/check');
     if(!r.ok){showLogin((await r.json()).error);return}
-    store.set(pin);$('login').hidden=true;play();
+    store.set(pin);$('login').hidden=true;play();refresh();loadApps();
   }catch(x){$('err').textContent="Can't reach the box."}
 };
 $('pin').value=store.get();
+if(window.VseeApp){$('pin').value=VseeApp.pin();setTimeout(()=>$('login').firstChild.requestSubmit(),0)}
 
 async function play(){
   const me=++run;
@@ -118,6 +155,7 @@ async function stream(me){
 }
 
 async function send(p,o){
+  note(p,o);
   try{const r=await api(p,{method:'POST',...o});
     if(r.status===401||r.status===429)showLogin((await r.json()).error);
     else if(!r.ok)say((await r.json()).error,5000);
@@ -137,9 +175,73 @@ v.onclick=e=>{
 $('type').onsubmit=e=>{e.preventDefault();send('/api/text',{body:$('text').value})};
 const full=()=>document.fullscreenElement?document.exitFullscreen():$('stage').requestFullscreen&&$('stage').requestFullscreen();
 $('full').onclick=full;
+// ---- channels, timers, recording
+let plan=null,teach=null,days=new Set();
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const DAY=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+function tab(n){for(const b of document.querySelectorAll('[data-tab]')){const on=b.dataset.tab===n;b.setAttribute('aria-selected',on);$(b.dataset.tab).hidden=!on}}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
+if(location.hash==='#rec')tab('rec');
+async function call(p,body){
+  try{const r=await api('/api/plan'+p,body?{method:'POST',body:JSON.stringify(body)}:{}),j=await r.json();
+    if(r.status===401||r.status===429){showLogin(j.error);return null}
+    if(!r.ok){say(j.error,7000);return null}
+    return j;
+  }catch(e){say("Can't reach the box.",3000);return null}
+}
+async function act(p,body){const j=await call(p,body);if(j){plan=j;draw()}return j}
+// All times are the box's own clock.
+const boxTime=ms=>new Date(ms+plan.zoneOffset*60000);
+const fmt=(ms,o)=>boxTime(ms).toLocaleString([],{timeZone:'UTC',...o});
+const when=ms=>fmt(ms,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const clock=t=>new Date('1970-01-01T'+t+'Z').toLocaleTimeString([],{timeZone:'UTC',hour:'numeric',minute:'2-digit'});
+function row(title,sub,warn,...btns){const r=el('div','item'),d=el('div');d.append(el('b','',title),el('small','',sub));if(warn)d.append(el('small','warn',warn));r.append(d);
+  for(const [t,f] of btns){const b=el('button','',t);b.setAttribute('aria-label',t+' '+title);b.onclick=f;r.append(b)}return r}
+let sig='';
+function draw(){
+  const p=plan,rc=p.recorder||{},g=p.recording;
+  let t=p.pc?(rc.message||'PC ready to record.'):'The PC isn\'t connected. Open VseeCast Sender on your PC and enter the PIN there.';
+  if(g)t='● Recording '+g.title+(p.pc&&rc.seconds!=null?' – '+Math.floor(rc.seconds/60)+' min saved':'')+(p.pc?'':'. '+t);
+  if(p.tuning)t='Changing to '+p.tuning+'…';
+  $('pc').textContent=t;$('pc').className=p.pc?'':'warn';
+  $('now').textContent=g?'Stop recording':'Record now';
+  const s=JSON.stringify([p.timers,p.channels,p.history]);if(s===sig)return;sig=s;
+  const cn=id=>{const c=p.channels.find(c=>c.id===id);return c?c.name:'Whatever is on'};
+  $('timers').replaceChildren(...(p.timers.length?p.timers.map(t=>row(t.title,cn(t.channel)+' · '+(t.days.length?t.days.map(d=>DAY[d]).join(', ')+' ':'')+clock(t.start)+' to '+clock(t.stop)+(t.next?' · next '+when(t.next):''),t.problem,
+    ['Delete',()=>act('/delete',{id:t.id})])):[el('small','','No timers yet.')]));
+  $('chans').replaceChildren(...(p.channels.length?p.channels.map(c=>row(c.name,c.appName,'',
+    ['Test',async()=>{say('Changing to '+c.name+'…');if(await act('/test',{id:c.id}))say('Done. Is the right channel on?',6000)}],['Delete',()=>act('/delete',{id:c.id})])):[el('small','','No channels yet. Teach one below.')]));
+  $('hist').replaceChildren(...(p.history.length?p.history.map(h=>row(h.title,when(h.at)+' · '+h.text)):[el('small','','Nothing recorded yet.')]));
+  const keep=$('tchan').value;
+  $('tchan').replaceChildren(...p.channels.map(c=>new Option(c.name,c.id)),new Option('Whatever is on',''));
+  if(p.channels.some(c=>c.id===keep))$('tchan').value=keep;
+  if(!$('tdate').value&&!days.size)$('tdate').value=boxTime(p.now).toISOString().slice(0,10);
+}
+async function refresh(){const j=await call('');if(j){plan=j;draw()}}
+setInterval(()=>{if($('login').hidden&&!$('rec').hidden&&!document.hidden)refresh()},3000);
+async function loadApps(){const j=await call('/apps');if(j)$('capp').replaceChildren(...j.map(a=>new Option(a.name,a.id)))}
+DAY.forEach((d,i)=>{const b=el('button','',d);b.type='button';b.setAttribute('aria-pressed',false);
+  b.onclick=()=>{days.has(i)?days.delete(i):days.add(i);b.setAttribute('aria-pressed',days.has(i));$('tdate').disabled=days.size>0};$('days').append(b)});
+$('now').onclick=()=>plan&&act('/record',{on:!plan.recording,title:''});
+$('tform').onsubmit=async e=>{e.preventDefault();
+  if(await act('/timer',{channel:$('tchan').value,title:$('ttitle').value,start:$('tstart').value,stop:$('tstop').value,date:$('tdate').value,days:[...days].sort()})){
+    $('ttitle').value='';document.querySelectorAll('#days [aria-pressed=true]').forEach(b=>b.click());say('Timer added',3000)}};
+$('cform').onsubmit=async e=>{e.preventDefault();
+  const o=$('capp').selectedOptions[0];if(!o)return;
+  const t={name:$('cname').value.trim(),app:o.value,appName:o.text,steps:[]};
+  if(!await act('/launch',{app:t.app}))return;
+  t.last=Date.now();teach=t;$('teach').hidden=false;$('teach').firstChild.textContent='Go to '+t.name+' with the remote, then press Save';tab('remote')};
+// While teaching, remember every press that is sent, and the pause before it.
+function note(p,o){if(!teach)return;
+  const u=new URL(p,location.href),q=u.searchParams,s={wait:Date.now()-teach.last};
+  if(u.pathname==='/api/key')s.k=q.get('k');else if(u.pathname==='/api/tap'){s.x=+q.get('x');s.y=+q.get('y')}else if(u.pathname==='/api/text')s.t=o.body;else return;
+  teach.last=Date.now();teach.steps.push(s)}
+$('tsave').onclick=async()=>{const t=teach;teach=null;
+  if(await act('/channel',{name:t.name,app:t.app,appName:t.appName,steps:t.steps})){$('teach').hidden=true;$('cname').value='';tab('rec');say(t.name+' saved. Press Test to try it.',6000)}else teach=t};
+$('tcancel').onclick=()=>{teach=null;$('teach').hidden=true;tab('rec')};
 const keys={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'ok',Backspace:'back',h:'home',H:'home',' ':'playpause'};
 addEventListener('keydown',e=>{
-  if(!$('login').hidden||e.target.tagName==='INPUT'||e.ctrlKey||e.altKey||e.metaKey)return;
+  if(!$('login').hidden||/^(INPUT|SELECT)$/.test(e.target.tagName)||(!$('rec').hidden&&!teach)||e.ctrlKey||e.altKey||e.metaKey)return;
   if(e.key==='f'||e.key==='F'){full();return}
   if(keys[e.key]){e.preventDefault();if(document.activeElement)document.activeElement.blur();key(keys[e.key])}
 });

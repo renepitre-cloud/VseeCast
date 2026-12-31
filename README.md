@@ -84,6 +84,23 @@ Pick an audio device in **Sound**. To send what the PC is playing, enable **Ster
 
 Ports: 7890 (TCP: picture, page and remote) and 7891 (UDP: finding the box).
 
+## Record live TV, with timers
+
+VseeCast Sender on the PC saves what the box shows into a **Recordings** folder inside the shared library, so recordings appear under **Browse PC library**.
+
+1. On the PC, open **VseeCast Sender** and type the PIN shown on the box. Leave the program open.
+2. Press **Channels and timers** in the Sender, or in the app's remote panel, or open `http://<box-ip>:7890/#rec`.
+3. **Teach a channel** once: type its name, pick the TV app, press **Teach this channel**, go to the channel with the Remote buttons, press **Save**, then **Test**.
+4. **Add a timer:** pick the channel, start and stop time, and a date or days to repeat.
+
+At the start time (one minute early) the box reopens the app, repeats the taught presses and the PC starts recording.
+
+- The box must be on and sharing, and the PC on with the Sender open. The Sender keeps the PC from sleeping while there are timers.
+- After the box restarts, start sharing again, or timers can't run.
+- One recording at a time, and the box shows the recorded channel meanwhile.
+- If the TV app changes its layout or channel order, teach that channel again.
+- About 2 GB an hour at 720p, 3.7 GB at 1080p.
+
 ## Control API (for your other apps)
 
 You can drive the TV app from anything on the network:

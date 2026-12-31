@@ -22,6 +22,7 @@ import kotlin.concurrent.thread
  *   POST /api/key?k=up  -> press a remote button
  *   POST /api/tap?x=&y= -> tap, as a fraction of the screen (0..1)
  *   POST /api/text      -> body typed into the selected text box
+ *   *    /api/plan...   -> channels, timers and recording (see ShareService.planApi)
  */
 class ShareServer(
     private val port: Int,
@@ -37,6 +38,8 @@ class ShareServer(
         fun key(k: String): String?
         fun tap(x: Float, y: Float): String?
         fun text(s: String): String?
+        /** Channels, timers and recording: HTTP status and JSON, or null if the path is unknown. */
+        fun plan(post: Boolean, path: String, body: String): Pair<Int, String>?
     }
 
     companion object {
@@ -44,7 +47,7 @@ class ShareServer(
         private const val LOCK_MS = 60_000L
         private const val MAX_CONNECTIONS = 24
         private const val MAX_LINE = 4096
-        private const val MAX_BODY = 4096
+        private const val MAX_BODY = 65_536
     }
 
     private class Tries(var wrong: Int, var last: Long)
@@ -143,23 +146,29 @@ class ShareServer(
                         if (x == null || y == null || x !in 0f..1f || y !in 0f..1f) "Bad position"
                         else callbacks.tap(x, y)
                     }
-                    else -> {
-                        val n = headers["content-length"]?.toIntOrNull() ?: 0
-                        if (n !in 0..MAX_BODY) return message(out, 413, "Text is too long")
-                        val body = ByteArray(n)
-                        var got = 0
-                        while (got < n) {
-                            val r = input.read(body, got, n - got)
-                            if (r < 0) return
-                            got += r
-                        }
-                        callbacks.text(String(body, Charsets.UTF_8))
-                    }
+                    else -> callbacks.text(readBody(input, headers) ?: return message(out, 413, "Text is too long"))
                 }
                 message(out, if (err == null) 200 else 409, err)
             }
-            else -> message(out, 404, "Not found")
+            else -> {
+                val body = if (post) readBody(input, headers) ?: return message(out, 413, "Too long") else ""
+                val (code, reply) = callbacks.plan(post, path, body) ?: return message(out, 404, "Not found")
+                json(out, code, reply)
+            }
         }
+    }
+
+    private fun readBody(input: InputStream, headers: Map<String, String>): String? {
+        val n = headers["content-length"]?.toIntOrNull() ?: 0
+        if (n !in 0..MAX_BODY) return null
+        val body = ByteArray(n)
+        var got = 0
+        while (got < n) {
+            val r = input.read(body, got, n - got)
+            if (r < 0) throw IOException("body cut short")
+            got += r
+        }
+        return String(body, Charsets.UTF_8)
     }
 
     private fun checkPin(from: String, given: String?): Int = synchronized(tries) {

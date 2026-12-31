@@ -5,6 +5,7 @@ package com.rpautomation.vseecast
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -39,6 +40,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
+import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -254,7 +256,10 @@ class ViewerActivity : Activity() {
 
     private fun send(k: String) = post("/api/key?k=$k", null)
 
-    private fun post(path: String, body: String?) {
+    private fun record(on: Boolean) = post("/api/plan/record", JSONObject().put("on", on).toString(),
+        if (on) "Recording to your PC" else "Recording stopped. The PC is saving it.")
+
+    private fun post(path: String, body: String?, done: String? = null) {
         if (player == null || keysWaiting.get() > 2) return
         keysWaiting.incrementAndGet()
         val h = host
@@ -264,7 +269,7 @@ class ViewerActivity : Activity() {
             val error = try { ShareClient.request(h, path, p, "POST", body).error }
             catch (_: Exception) { "Can't reach the box." }
             finally { keysWaiting.decrementAndGet() }
-            if (error != null) onMain(me) { say(error, 6000) }
+            (error ?: done)?.let { onMain(me) { say(it, 6000) } }
         }
     }
 
@@ -360,6 +365,15 @@ class ViewerActivity : Activity() {
             addView(row("Rew" to "rewind", "Play" to "playpause", "Fwd" to "forward"))
             addView(row("Vol −" to "voldown", "Mute" to "mute", "Vol +" to "volup"))
             val full = LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+            addView(LinearLayout(this@ViewerActivity).apply {
+                for ((label, on) in listOf("● Record" to true, "■ Stop rec" to false))
+                    addView(button(label) { record(on) }, LinearLayout.LayoutParams(0, dp(50), 1f)
+                        .apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+            })
+            addView(button("Channels and timers") {
+                startActivity(Intent(this@ViewerActivity, RecordingsActivity::class.java)
+                    .putExtra(EXTRA_HOST, host).putExtra(EXTRA_PIN, pin))
+            }, LinearLayout.LayoutParams(full))
             addView(button("Type on the box") { askText() }, full)
             addView(button("Leave") { finish() }, LinearLayout.LayoutParams(full))
         }

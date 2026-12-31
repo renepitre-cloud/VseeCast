@@ -26,8 +26,11 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.security.SecureRandom
+import kotlin.concurrent.thread
 
 class ShareService : Service() {
 
@@ -43,6 +46,7 @@ class ShareService : Service() {
         private const val ACTION_STOP = "stop"
         private const val CHANNEL = "share"
         private const val PREF_PIN = "share_pin"
+        private const val PREF_PLAN = "record_plan"
 
         @Volatile var running = false
             private set
@@ -82,6 +86,9 @@ class ShareService : Service() {
     private var server: ShareServer? = null
     private var discovery: DiscoveryResponder? = null
     private var wake: PowerManager.WakeLock? = null
+    private var screen: PowerManager.WakeLock? = null
+    private var planner: RecordPlanner? = null
+    @Volatile private var ticking = true
     private var wifi: WifiManager.WifiLock? = null
     private var multicast: WifiManager.MulticastLock? = null
 
@@ -146,6 +153,26 @@ class ShareService : Service() {
             }
         }
 
+        @Suppress("DEPRECATION")
+        screen = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "VseeCast:record")
+            .apply { setReferenceCounted(false) }
+        val plan = RecordPlanner(prefs(this).getString(PREF_PLAN, null), object : RecordPlanner.Box {
+            override fun launch(app: String) = launchApp(app)
+            override fun key(k: String) = pressKey(k)
+            override fun tap(x: Float, y: Float) = withRemote { it.tap(x, y) }
+            override fun text(s: String) = withRemote { it.type(s) }
+            override fun keepAwake(on: Boolean) { screen?.let { if (on) it.acquire(12 * 3_600_000L) else if (it.isHeld) it.release() } }
+            override fun save(json: String) { prefs(this@ShareService).edit().putString(PREF_PLAN, json).apply() }
+        })
+        planner = plan
+        thread(name = "VseeCast-Timers", isDaemon = true) {
+            while (ticking) {
+                try { plan.tick() } catch (e: Exception) { Log.e(TAG, "timers", e) }
+                Thread.sleep(1000)
+            }
+        }
+
         val page = assets.open("viewer.html").use { it.readBytes() }
         server = ShareServer(PORT, { pin(this) }, h, object : ShareServer.Callbacks {
             override fun page() = page
@@ -154,6 +181,7 @@ class ShareService : Service() {
             override fun key(k: String) = pressKey(k)
             override fun tap(x: Float, y: Float) = withRemote { it.tap(x, y) }
             override fun text(s: String) = withRemote { it.type(s) }
+            override fun plan(post: Boolean, path: String, body: String) = planApi(plan, post, path, body)
         }).also { it.bind(); it.start() }
         discovery = DiscoveryResponder(DISCOVERY_PORT, deviceName(), PORT, MainActivity.VERSION,
             DISCOVERY_WORD, APP_ID).also { it.start() }
@@ -172,6 +200,58 @@ class ShareService : Service() {
 
     private fun encoder(height: Int, h: StreamHub, onError: (String) -> Unit) = ScreenEncoder(
         height * 16 / 9, height, if (height > 720) 8_000_000 else 4_500_000, { h }, onError) to height
+
+    // ------------------------------------------------------------ channels, timers, recording
+
+    private fun planApi(p: RecordPlanner, post: Boolean, path: String, body: String): Pair<Int, String>? {
+        try {
+            if (!post) return when (path) {
+                "/api/plan" -> 200 to p.state().toString()
+                "/api/plan/apps" -> 200 to apps().toString()
+                else -> null
+            }
+            val o = JSONObject(body.ifEmpty { "{}" })
+            when (path) {
+                "/api/plan/channel" -> p.saveChannel(o)
+                "/api/plan/timer" -> p.saveTimer(o)
+                "/api/plan/delete" -> p.delete(o.getString("id"))
+                "/api/plan/launch" -> launchApp(o.getString("app"))?.let { throw RecordPlanner.Bad(it) }
+                "/api/plan/test" -> p.tune(o.getString("id"))?.let { throw RecordPlanner.Bad(it) }
+                "/api/plan/record" -> p.recordNow(o.getBoolean("on"), o.optString("title"))
+                "/api/plan/recorder" -> return 200 to p.recorderReport(o).toString()
+                else -> return null
+            }
+            return 200 to p.state().toString()
+        } catch (e: RecordPlanner.Bad) {
+            return 409 to JSONObject().put("ok", false).put("error", e.message).toString()
+        } catch (_: JSONException) {
+            return 400 to "{\"ok\":false,\"error\":\"Bad request\"}"
+        }
+    }
+
+    private fun apps(): JSONArray {
+        val found = java.util.TreeMap<String, String>()
+        for (c in listOf(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER))
+            for (r in packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(c), 0)) {
+                val pkg = r.activityInfo.packageName
+                if (pkg != packageName) found.getOrPut(pkg) { r.loadLabel(packageManager).toString() }
+            }
+        val out = JSONArray()
+        found.entries.sortedBy { it.value.lowercase() }.forEach { out.put(JSONObject().put("id", it.key).put("name", it.value)) }
+        return out
+    }
+
+    /** Opens an app at its first screen, so taught steps always begin from the same place. */
+    private fun launchApp(pkg: String): String? = withRemote { remote ->
+        val i = packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg)
+        if (i == null) "That app isn't installed on the box any more."
+        else try {
+            remote.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            null
+        } catch (e: RuntimeException) {
+            "Couldn't open that app: ${e.message}"
+        }
+    }
 
     // ------------------------------------------------------------ remote
 
@@ -224,6 +304,7 @@ class ShareService : Service() {
 
     override fun onDestroy() {
         running = false
+        ticking = false
         server?.close()
         discovery?.close()
         hub?.close()
@@ -231,7 +312,7 @@ class ShareService : Service() {
         audio?.stop()
         video?.stop()
         projection?.let { it.unregisterCallback(projectionCallback); it.stop() }
-        for (release in listOf<() -> Unit>({ wake?.release() }, { wifi?.release() }, { multicast?.release() }))
+        for (release in listOf<() -> Unit>({ wake?.release() }, { screen?.release() }, { wifi?.release() }, { multicast?.release() }))
             try { release() } catch (_: RuntimeException) {}
         main.post { listener?.invoke(null) }
         super.onDestroy()

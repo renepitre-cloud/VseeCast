@@ -5,9 +5,11 @@ Needs ffmpeg (winget install Gyan.FFmpeg) on PATH or next to this program.
 
 Copyright (c) 2026 RPautomation
 """
+import http.client
 import json
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -17,13 +19,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "VseeCast Sender"
-VERSION = "1.1"
+VERSION = "1.3"
 CONTROL_PORT = 7878      # VseeCast app on the box
 DISCOVERY_PORT = 7879    # UDP discovery on the box
 STREAM_PORT = 8090       # this PC serves the video here (falls back to 8091-8099)
+SHARE_PORT = 7890        # the box's shared screen, channels and timers
 LIBRARY_PORT = 8100      # media library (falls back to 8101-8109)
 LIBRARY_DISCOVERY_PORT = 7880   # the TV broadcasts here to find PC libraries
 
@@ -559,6 +563,227 @@ def discover(timeout=1.5):
     return found
 
 
+# ---------------------------------------------------------------- recorder
+
+def safe_name(text):
+    """A title that is a valid Windows file name."""
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", text)
+    return re.sub(r"\s+", " ", text).strip(" .")[:80] or "Recording"
+
+
+def unique_path(folder, stem, ext):
+    path, n = os.path.join(folder, stem + ext), 2
+    while os.path.exists(path):
+        path = os.path.join(folder, f"{stem} ({n}){ext}")
+        n += 1
+    return path
+
+
+def keep_pc_awake(on):
+    """Must always be called from the same thread; the screen may still turn off."""
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x1 if on else 0))
+
+
+class Recorder:
+    """Asks the box what to record and saves its stream as an MP4.
+
+    Each connection is written to its own part file, so a Wi-Fi drop or a crash
+    never loses what was already saved. The parts are joined at the end.
+    """
+    POLL = 2
+    MIN_FREE = 2 * 1024 ** 3
+
+    def __init__(self, ffmpeg, get_settings, log=print, port=SHARE_PORT):
+        self.ffmpeg = ffmpeg
+        self.get_settings = get_settings   # -> (box ip, pin, recordings folder)
+        self.log = log
+        self.port = port
+        self.message = ""                  # shown on the box's page and in the window
+        self.connected = False
+        self.job = None
+        self.finished = queue.Queue()
+        self.stopping = threading.Event()
+        self.thread = None
+
+    def start(self):
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        """Stop and save. Returns once the file is finished."""
+        self.stopping.set()
+        if self.thread:
+            self.thread.join(5)
+        job = self.job
+        if job:
+            job["stop"].set()
+            job["thread"].join(120)
+
+    def request(self, ip, pin, path, body=None, timeout=6):
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(f"http://{ip}:{self.port}{path}", data=data,
+                                     headers={"X-VseeCast-Pin": pin, "Content-Type": "application/json"})
+        return _OPENER.open(req, timeout=timeout)
+
+    def loop(self):
+        recovered = set()
+        pending = None                     # a finished-recording note the box hasn't received yet
+        while not self.stopping.is_set():
+            ip, pin, folder = self.get_settings()
+            if folder not in recovered:
+                recovered.add(folder)
+                self.recover(folder)
+            wait = self.POLL
+            if ip and pin:
+                job = self.job
+                report = {"state": "recording" if job else "idle", "message": self.message}
+                if job:
+                    report["seconds"] = int(time.time() - job["since"])
+                if pending is None and not self.finished.empty():
+                    pending = self.finished.get()
+                if pending:
+                    report["finished"] = pending
+                try:
+                    with self.request(ip, pin, "/api/plan/recorder", report) as r:
+                        want = json.loads(r.read().decode("utf-8"))
+                    pending = None
+                    if not self.connected:
+                        self.log(f"Recorder connected to the box at {ip}.")
+                    self.connected = True
+                    self.message = ""
+                    keep_pc_awake(bool(want.get("record") or want.get("timers")))
+                    self.follow(want.get("record"), ip, pin, folder)
+                except urllib.error.HTTPError as e:
+                    self.connected = False
+                    if e.code in (401, 429):
+                        self.message = "Wrong PIN. Use the one shown on the box."
+                        wait = 15          # stay under the box's wrong-PIN limit
+                    else:
+                        self.message = f"The box answered with an error ({e.code}). Is VseeCast up to date there?"
+                except (OSError, ValueError):
+                    self.connected = False
+                    self.message = "Can't reach the box. Is it sharing its screen?"
+                    # A recording in progress keeps going; its own connection retries.
+                    if self.job and time.time() - self.job["alive"] > 600:
+                        self.follow(None, ip, pin, folder)
+            else:
+                self.connected = False
+                self.message = "Enter the PIN shown on the box to turn on recording."
+            self.stopping.wait(wait)
+        keep_pc_awake(False)
+
+    def follow(self, want, ip, pin, folder):
+        job = self.job
+        if job and (not want or want["id"] != job["id"]):
+            job["stop"].set()
+            self.job = job = None
+        if want and not job:
+            job = {"id": want["id"], "title": want["title"], "since": time.time(), "alive": time.time(),
+                   "stop": threading.Event()}
+            job["thread"] = threading.Thread(target=self.record, args=(job, ip, pin, folder), daemon=False)
+            self.job = job
+            job["thread"].start()
+
+    def record(self, job, ip, pin, folder):
+        title = safe_name(job["title"])
+        stem = title + time.strftime(" %Y-%m-%d %H.%M", time.localtime(job["since"]))
+        work = None
+        problem = None
+        try:
+            work = unique_path(folder, ".recording " + stem, "")
+            os.makedirs(work)
+            self.log(f"Recording {title}...")
+            part = 0
+            while not job["stop"].is_set():
+                try:
+                    with self.request(ip, pin, "/live.mp4", timeout=15) as r:
+                        part += 1
+                        with open(os.path.join(work, f"{part:04d}.mp4"), "wb") as f:
+                            checked = 0
+                            while not job["stop"].is_set():
+                                chunk = r.read1(262144)
+                                if not chunk:
+                                    break
+                                f.write(chunk)
+                                job["alive"] = time.time()
+                                if time.time() - checked > 10:
+                                    checked = time.time()
+                                    if shutil.disk_usage(folder).free < self.MIN_FREE:
+                                        problem = "Stopped early: the PC's drive is almost full."
+                                        break
+                except urllib.error.URLError:
+                    pass
+                except (ConnectionError, TimeoutError, socket.timeout, http.client.HTTPException):
+                    pass
+                if problem:
+                    break
+                if not job["stop"].is_set():
+                    self.log("Recording: lost the box, trying again...")
+                    job["stop"].wait(2)
+        except OSError as e:
+            problem = f"Couldn't write to the recordings folder: {e.strerror or e}"
+        text = self.finish(work, folder, stem) if work and os.path.isdir(work) else "Nothing was saved."
+        if problem:
+            text = f"{problem} {text}"
+        self.log(f"{title}: {text}")
+        self.finished.put({"title": job["title"], "text": text})
+        if problem:                        # don't restart the same recording
+            job["stop"].wait()
+
+    def finish(self, work, folder, stem):
+        """Join the parts into one seekable MP4 and tidy up. Keeps the parts if that fails."""
+        parts = [os.path.join(work, n) for n in sorted(os.listdir(work)) if re.fullmatch(r"\d{4}\.mp4", n)]
+        good = [p for p in parts if os.path.getsize(p) > 20_000]
+        if good:
+            target = unique_path(folder, stem, ".mp4")
+            temp = os.path.join(work, "joined.mp4")
+            ok = False
+            if self.ffmpeg:
+                listing = os.path.join(work, "parts.txt")
+                with open(listing, "w", encoding="utf-8") as f:
+                    f.writelines(f"file '{os.path.basename(p)}'\n" for p in good)
+                try:
+                    r = run_quiet([self.ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", listing,
+                                   "-map", "0", "-c", "copy", "-movflags", "+faststart", temp], 3600)
+                    ok = r.returncode == 0 and os.path.getsize(temp) > 0.8 * sum(map(os.path.getsize, good))
+                    if not ok:
+                        self.log("ffmpeg: " + r.stderr.strip()[-300:])
+                except (OSError, subprocess.SubprocessError) as e:
+                    self.log(f"Could not join the recording: {e}")
+            if ok:
+                os.replace(temp, target)
+                text = f"Saved as {os.path.basename(target)} ({os.path.getsize(target) / 1024 ** 3:.2f} GB)."
+            else:                          # each part still plays by itself
+                for i, p in enumerate(good, 1):
+                    os.replace(p, unique_path(folder, stem if len(good) == 1 else f"{stem} part {i}", ".mp4"))
+                text = f"Saved in {len(good)} part(s)."
+        else:
+            text = "Nothing was saved. The box sent no picture."
+        for name in os.listdir(work):      # only files this program made
+            if re.fullmatch(r"\d{4}\.mp4|joined\.mp4|parts\.txt", name):
+                os.remove(os.path.join(work, name))
+        try:
+            os.rmdir(work)
+        except OSError:
+            pass
+        return text
+
+    def recover(self, folder):
+        """Finish recordings cut off by a crash or power loss."""
+        try:
+            names = [n for n in os.listdir(folder) if n.startswith(".recording ")]
+        except OSError:
+            return
+        for n in names:
+            try:
+                stem = n[len(".recording "):]
+                self.log(f"Recovered a cut-off recording. {stem}: " + self.finish(os.path.join(folder, n), folder, stem))
+            except OSError as e:
+                self.log(f"Could not recover {n}: {e}")
+
+
 def parse_resolution(text):
     w, h = text.lower().split("x")
     return int(w), int(h)
@@ -585,7 +810,7 @@ def run_gui():
         def __init__(self):
             super().__init__()
             self.title(f"{APP_NAME} {VERSION}  -  RPautomation")
-            self.minsize(620, 560)
+            self.minsize(620, 640)
             self.log_queue = queue.Queue()
             self.ui_queue = queue.Queue()   # callables from worker threads, run on the UI thread
             STATE.log = lambda msg: self.log_queue.put(msg)
@@ -598,6 +823,10 @@ def run_gui():
             self.build_ui()
             self.protocol("WM_DELETE_WINDOW", self.on_close)
             self.after(100, self.pump_log)
+            self.rec_settings = ("", "", "")
+            self.recorder = Recorder(self.ffmpeg, lambda: self.rec_settings, self.log)
+            self.pump_recorder()
+            self.recorder.start()
             if self.cfg.get("library_auto", True) and os.path.isdir(self.lib_var.get()):
                 self.after(300, self.toggle_library)
 
@@ -688,6 +917,17 @@ def run_gui():
             ttk.Label(lib, textvariable=self.lib_status, foreground="#1E6FB8").grid(row=2, column=0, columnspan=3, sticky="w", **pad)
             lib.columnconfigure(0, weight=1)
 
+            rec = ttk.LabelFrame(root, text="Record live TV from the box", padding=8)
+            rec.pack(fill="x", pady=(0, 8))
+            ttk.Label(rec, text="PIN shown on the box").grid(row=0, column=0, sticky="w", **pad)
+            self.pin_var = tk.StringVar(value=self.cfg.get("pin", ""))
+            ttk.Entry(rec, textvariable=self.pin_var, width=10).grid(row=0, column=1, sticky="w", **pad)
+            ttk.Button(rec, text="Channels and timers", command=self.open_timers).grid(row=0, column=2, **pad)
+            ttk.Button(rec, text="Open recordings", command=self.open_recordings).grid(row=0, column=3, **pad)
+            self.rec_status = tk.StringVar(value="")
+            ttk.Label(rec, textvariable=self.rec_status, foreground="#1E6FB8").grid(row=1, column=0, columnspan=4, sticky="w", **pad)
+            rec.columnconfigure(1, weight=1)
+
             self.log_text = tk.Text(root, height=10, state="disabled", wrap="word")
             self.log_text.pack(fill="both", expand=True)
 
@@ -730,7 +970,7 @@ def run_gui():
                     "url": self.url_var.get(), "resolution": self.res_var.get(), "fps": self.fps_var.get(),
                     "bitrate": self.br_var.get(), "audio": self.audio_var.get(), "encoder": self.enc_var.get(),
                     "monitor": self.monitor_var.get(), "library": self.lib_var.get(),
-                    "library_auto": self.lib_auto_var.get()}
+                    "library_auto": self.lib_auto_var.get(), "pin": self.pin_var.get().strip()}
             try:
                 with open(CONFIG_PATH, "w", encoding="utf-8") as f:
                     json.dump(data, f, indent=2)
@@ -868,6 +1108,37 @@ def run_gui():
             threading.Thread(target=work, daemon=True).start()
             self.log("Stopped.")
 
+        # ---- recording
+        def recordings_folder(self):
+            return os.path.join(self.lib_var.get().strip() or DEFAULT_LIBRARY, "Recordings")
+
+        def pump_recorder(self):
+            """Tk variables may only be read on this thread, so copy them for the recorder."""
+            pin = self.pin_var.get().strip()
+            folder = self.recordings_folder()
+            if os.path.isdir(os.path.dirname(folder)):
+                try:
+                    os.makedirs(folder, exist_ok=True)
+                except OSError:
+                    pass
+            self.rec_settings = (self.box_ip(), pin if len(pin) == 6 else "", folder)
+            r = self.recorder
+            if r.job:
+                text = f"Recording {r.job['title']}  -  {int(time.time() - r.job['since']) // 60} min"
+            else:
+                text = "Ready. Leave this program open so timers can record." if r.connected else r.message
+            self.rec_status.set(text)
+            self.after(1000, self.pump_recorder)
+
+        def open_timers(self):
+            self.save_config()
+            webbrowser.open(f"http://{self.box_ip()}:{SHARE_PORT}/#rec")
+
+        def open_recordings(self):
+            folder = self.recordings_folder()
+            if os.path.isdir(folder) and os.name == "nt":
+                os.startfile(folder)
+
         # ---- media library
         def choose_library(self):
             folder = filedialog.askdirectory(title="Choose the folder the TV can browse",
@@ -927,7 +1198,11 @@ def run_gui():
             threading.Thread(target=work, daemon=True).start()
 
         def on_close(self):
+            if self.recorder.job and not messagebox.askyesno(
+                    APP_NAME, "A recording is running. Stop it, save it and close?"):
+                return
             self.save_config()
+            self.recorder.stop()
             self.library.stop()
             self.stop()
             self.after(300, self.destroy)
