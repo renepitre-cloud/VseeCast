@@ -12,10 +12,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.util.Log
-import androidx.annotation.RequiresApi
 import kotlin.concurrent.thread
 
-@RequiresApi(29)
 @SuppressLint("MissingPermission") // ShareService checks RECORD_AUDIO first.
 class AudioEncoder(projection: MediaProjection, private val hub: StreamHub) {
 
