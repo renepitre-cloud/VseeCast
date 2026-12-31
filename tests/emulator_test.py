@@ -1,0 +1,142 @@
+"""Installs VseeCast.apk on a running emulator, shares its screen and checks the stream.
+
+Used by GitHub Actions. Copyright (c) 2026 RPautomation
+"""
+import functools, http.server, json, os, re, subprocess, sys, threading, time, urllib.error, urllib.request
+
+PKG = "com.rpautomation.vseecast"
+OUT = "test-output"
+os.makedirs(OUT, exist_ok=True)
+failures = []
+
+
+def sh(*a, **k):
+    r = subprocess.run(a, capture_output=True, text=True, timeout=k.pop("timeout", 90))
+    return r.stdout + r.stderr
+
+
+def adb(*a):
+    return sh("adb", *a)
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail != "" else ""), flush=True)
+    if not ok:
+        failures.append(name)
+
+
+def shot(name):
+    with open(f"{OUT}/{name}.png", "wb") as f:
+        f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=60).stdout)
+
+
+def tap(text, wait=15):
+    end = time.time() + wait
+    while time.time() < end:
+        adb("shell", "uiautomator", "dump", "/sdcard/u.xml")
+        x = adb("shell", "cat", "/sdcard/u.xml")
+        m = re.search(r'text="' + re.escape(text) + r'[^"]*"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+        if m:
+            a, b, c, d = map(int, m.groups())
+            adb("shell", "input", "tap", str((a + c) // 2), str((b + d) // 2))
+            return True
+        time.sleep(1)
+    print("  not on screen:", text, flush=True)
+    return False
+
+
+def http_req(path, pin=None, method="GET", port=7890, body=b""):
+    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method, data=body if method == "POST" else None)
+    if pin:
+        r.add_header("X-VseeCast-Pin", pin)
+    try:
+        with urllib.request.urlopen(r, timeout=15) as f:
+            return f.status, f.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+    except Exception as e:
+        return 0, repr(e)
+
+
+def record(name, pin, secs):
+    p = f"{OUT}/{name}.mp4"
+    sh("curl", "-s", "-m", str(secs), "-H", f"X-VseeCast-Pin: {pin}", "-o", p, "http://127.0.0.1:7890/live.mp4", timeout=secs + 20)
+    info = json.loads(sh("ffprobe", "-v", "error", "-count_frames", "-show_streams", "-of", "json", p) or "{}")
+    sh("ffmpeg", "-y", "-v", "error", "-sseof", "-1", "-i", p, "-frames:v", "1", f"{OUT}/{name}.png")
+    return p, {s["codec_type"]: s for s in info.get("streams", [])}
+
+
+adb("root"); time.sleep(3); adb("wait-for-device")
+sdk = int(adb("shell", "getprop", "ro.build.version.sdk").strip().splitlines()[-1])
+print("SDK", sdk)
+print(adb("install", "-r", "-g", "VseeCast.apk"))
+adb("shell", "appops", "set", PKG, "PROJECT_MEDIA", "allow")
+adb("shell", "settings", "put", "secure", "enabled_accessibility_services", f"{PKG}/{PKG}.RemoteControlService")
+adb("shell", "settings", "put", "secure", "accessibility_enabled", "1")
+for p in (7878, 7890):
+    adb("forward", f"tcp:{p}", f"tcp:{p}")
+
+# A test video with a loud tone, served from the host.
+sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", "-f", "lavfi", "-i", "sine=440:r=48000",
+   "-t", "240", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "tone.mp4", timeout=300)
+srv = http.server.ThreadingHTTPServer(("0.0.0.0", 8000), functools.partial(http.server.SimpleHTTPRequestHandler, directory="."))
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+adb("logcat", "-c")
+adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(6)
+shot("1-home")
+check("share button", tap("Share this screen"))
+time.sleep(1); shot("2-share-menu")
+check("start sharing", tap("Start sharing (720p"))
+time.sleep(5)
+if http_req("/api/info")[0] != 200:   # consent dialog, if it wasn't skipped
+    shot("2b-consent")
+    tap("Start now", 6) or tap("Start", 6) or tap("START NOW", 3)
+    time.sleep(5)
+shot("3-sharing")
+code, info = http_req("/api/info")
+check("share server answers", code == 200, info)
+prefs = adb("shell", "cat", f"/data/data/{PKG}/shared_prefs/vseecast.xml")
+pin = (re.search(r'share_pin">(\d+)<', prefs) or [None, ""])[1]
+check("PIN is 6 digits", len(pin) == 6)
+check("stream refused without PIN", http_req("/live.mp4")[0] == 401)
+check("stream refused with wrong PIN", http_req("/live.mp4", "x")[0] == 401)
+
+_, st = record("still-screen", pin, 8)
+check("still screen has video", int(st.get("video", {}).get("nb_read_frames", 0)) > 30, st.get("video", {}).get("nb_read_frames"))
+
+print(http_req("/play?url=http%3A%2F%2F10.0.2.2%3A8000%2Ftone.mp4", port=7878)); time.sleep(8)
+p, st = record("moving-video", pin, 12)
+check("moving video", int(st.get("video", {}).get("nb_read_frames", 0)) > 80, st.get("video", {}).get("nb_read_frames"))
+if sdk >= 29:
+    m = re.search(r"max_volume: (-?[\d.]+)", sh("ffmpeg", "-i", p, "-af", "volumedetect", "-vn", "-f", "null", "-"))
+    check("sound is captured", bool(m) and float(m[1]) > -50, m and m[1])
+else:
+    check("no sound track before Android 10", "audio" not in st)
+err = sh("ffmpeg", "-v", "error", "-i", p, "-f", "null", "-")
+check("stream decodes without errors", not err.strip(), err[:200])
+
+for k in ("back", "home", "volup", "playpause") + (("down", "right", "ok") if sdk >= 33 else ()):
+    code, body = http_req(f"/api/key?k={k}", pin, "POST")
+    check(f"remote button {k}", code == 200, body)
+    time.sleep(2 if k != "home" else 4)
+    if k == "home":
+        top = adb("shell", "dumpsys", "activity", "activities")
+        m = re.search(r"m?[Rr]esumed\w*:? ?.*", top)
+        check("Home left the app", bool(m) and PKG not in m[0], m and m[0][:120])
+        _, st = record("after-home", pin, 6)
+        check("still sharing behind other apps", int(st.get("video", {}).get("nb_read_frames", 0)) > 20)
+check("tap", http_req("/api/tap?x=0.5&y=0.5", pin, "POST")[0] == 200)
+
+adb("logcat", "-c")
+print(adb("shell", "am", "start", "-n", f"{PKG}/.ViewerActivity", "--es", "host", "127.0.0.1", "--es", "pin", pin))
+time.sleep(15); shot("4-viewer")
+check("viewer shows the stream", "viewer: first frame" in adb("logcat", "-d", "-s", "VseeCast"))
+adb("shell", "input", "keyevent", "82"); time.sleep(2); shot("5-viewer-remote")
+
+log = adb("logcat", "-d", "-b", "main,crash")
+open(f"{OUT}/logcat.txt", "w").write(log)
+check("no crashes", "FATAL EXCEPTION" not in log)
+adb("shell", "am", "force-stop", PKG)
+print("FAILED: " + ", ".join(failures) if failures else "ALL PASSED")
+sys.exit(1 if failures else 0)

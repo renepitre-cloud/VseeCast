@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VseeCast</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;display:flex;background:#081726;color:#fff;font:16px system-ui,sans-serif}
+#stage{flex:1;min-width:0;position:relative;background:#000;display:flex;align-items:center;justify-content:center}
+video{width:100%;height:100%;object-fit:contain;cursor:pointer}
+#msg{position:absolute;left:0;right:0;bottom:24px;text-align:center;pointer-events:none}
+#msg span{background:#0f2a44ee;padding:10px 18px;border-radius:8px;display:inline-block}
+#msg span:empty{display:none}
+#remote{width:244px;padding:16px;background:#0f2a44;overflow:auto;display:flex;flex-direction:column;gap:14px}
+#remote h1{font-size:18px;margin:0;overflow-wrap:anywhere}
+.pad,.row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+button{min-height:48px;border:0;border-radius:8px;background:#1d4569;color:#fff;font:inherit;cursor:pointer}
+button:hover{background:#28608f}button:active{background:#1e88e5}
+button:focus-visible,input:focus-visible{outline:3px solid #9fd3ff;outline-offset:1px}
+.ok{background:#1e78c8;font-weight:700}
+input{width:100%;min-height:44px;border:1px solid #3b6a94;border-radius:8px;background:#081726;color:#fff;font:inherit;padding:0 12px}
+form{display:flex;gap:8px;margin:0}form button{padding:0 14px}
+small{color:#a9c1d6;line-height:1.45}
+#login{position:fixed;inset:0;background:#0f2a44;display:flex;align-items:center;justify-content:center;padding:24px}
+#login form{flex-direction:column;width:300px;gap:14px}#login h1{margin:0}
+#login input{font-size:28px;letter-spacing:6px;text-align:center;min-height:60px}
+#err{color:#ffb4a8;min-height:1.4em}
+[hidden]{display:none!important}
+@media(max-aspect-ratio:1/1){body{flex-direction:column}#stage{flex:none;width:100%;aspect-ratio:16/9}#remote{width:100%;flex:1}}
+:fullscreen #remote{display:none}
+</style></head><body>
+<div id="stage"><video id="v" playsinline></video><div id="msg" role="status"><span></span></div></div>
+<div id="remote">
+ <h1 id="name">VseeCast</h1>
+ <div class="pad">
+  <i></i><button data-k="up" aria-label="Up">▲</button><i></i>
+  <button data-k="left" aria-label="Left">◀</button><button data-k="ok" class="ok">OK</button><button data-k="right" aria-label="Right">▶</button>
+  <i></i><button data-k="down" aria-label="Down">▼</button><i></i>
+ </div>
+ <div class="row"><button data-k="back">Back</button><button data-k="home">Home</button><button data-k="recents">Apps</button></div>
+ <div class="row"><button data-k="rewind" aria-label="Rewind">⏪</button><button data-k="playpause" aria-label="Play or pause">⏯</button><button data-k="forward" aria-label="Fast forward">⏩</button></div>
+ <div class="row"><button data-k="voldown">Vol −</button><button data-k="mute">Mute</button><button data-k="volup">Vol +</button></div>
+ <form id="type"><input id="text" placeholder="Type on the box" aria-label="Type on the box" maxlength="500" autocomplete="off"><button>Send</button></form>
+ <button id="full">Full screen</button>
+ <small>Keyboard: arrows, Enter = OK, Backspace = Back, H = Home, Space = play/pause, F = full screen. Click the picture to tap there.</small>
+</div>
+<div id="login"><form><h1>VseeCast</h1><label for="pin">Enter the PIN shown on the vSeeBox</label>
+<input id="pin" inputmode="numeric" maxlength="6" autocomplete="off" autofocus><button class="ok">Watch</button><div id="err" role="alert"></div></form></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), v=$('v'), MS=window.ManagedMediaSource||window.MediaSource;
+let pin='', run=0, timer=0, msgTimer=0;
+const store={get(){try{return localStorage.getItem('pin')||''}catch(e){return ''}},set(p){try{localStorage.setItem('pin',p)}catch(e){}}};
+function say(t,ms){clearTimeout(msgTimer);$('msg').firstChild.textContent=t||'';if(t&&ms)msgTimer=setTimeout(()=>say(''),ms)}
+const api=(p,o={})=>fetch(p,{...o,headers:{'X-VseeCast-Pin':pin}});
+fetch('/api/info').then(r=>r.json()).then(i=>{$('name').textContent=i.name;document.title=i.name+' – VseeCast'}).catch(()=>{});
+
+function showLogin(e){run++;$('login').hidden=false;$('err').textContent=e||'';$('pin').focus()}
+$('login').firstChild.onsubmit=async e=>{
+  e.preventDefault();pin=$('pin').value.trim();
+  try{
+    const r=await api('/api/check');
+    if(!r.ok){showLogin((await r.json()).error);return}
+    store.set(pin);$('login').hidden=true;play();
+  }catch(x){$('err').textContent="Can't reach the box."}
+};
+$('pin').value=store.get();
+
+async function play(){
+  const me=++run;
+  if(!MS){say("This browser can't play the stream. Try Chrome or Edge.");return}
+  while(me===run){
+    say('Connecting…');
+    try{await stream(me)}catch(e){if(e.login){showLogin(e.message);return}}
+    if(me!==run)return;
+    say('Lost the picture. Reconnecting…');
+    await new Promise(r=>setTimeout(r,1500));
+  }
+}
+async function stream(me){
+  const ctl=new AbortController();
+  const res=await fetch('/live.mp4',{headers:{'X-VseeCast-Pin':pin},signal:ctl.signal});
+  if(res.status===401||res.status===429){const e=new Error((await res.json()).error);e.login=true;throw e}
+  if(!res.ok)throw new Error('http '+res.status);
+  const ms=new MS(), url=URL.createObjectURL(ms);
+  v.disableRemotePlayback=true;v.src=url;
+  await new Promise(r=>ms.addEventListener('sourceopen',r,{once:true}));
+  URL.revokeObjectURL(url);
+  const sb=ms.addSourceBuffer('video/mp4; codecs="'+res.headers.get('X-Codecs')+'"');
+  let q=[],size=0,failed=null,started=false;
+  const fail=e=>{failed=failed||e||new Error('stream');ctl.abort()};
+  function pump(){
+    if(failed||sb.updating||ms.readyState!=='open')return;
+    try{
+      if(sb.buffered.length&&v.currentTime-sb.buffered.start(0)>30){sb.remove(0,v.currentTime-10);return}
+      if(!size)return;
+      const b=new Uint8Array(size);let o=0;for(const c of q){b.set(c,o);o+=c.length}
+      q=[];size=0;sb.appendBuffer(b);
+    }catch(e){fail(e)}
+  }
+  sb.onupdateend=pump;sb.onerror=()=>fail();v.onerror=()=>fail();
+  clearInterval(timer);
+  timer=setInterval(()=>{
+    const b=v.buffered,n=b.length;if(!n)return;
+    const end=b.end(n-1),start=b.start(n-1),lag=end-v.currentTime;
+    if(!started){if(end-start<0.3)return;started=true;v.currentTime=Math.max(start,end-0.4);
+      v.play().then(()=>say('')).catch(()=>say('Click the picture to start'));return}
+    if(v.currentTime<start||lag>3){v.currentTime=Math.max(start,end-0.4)}
+    v.playbackRate=lag>0.9?1.08:(lag<0.5?1:v.playbackRate);
+  },250);
+  const rd=res.body.getReader();
+  try{
+    for(;;){
+      const {done,value}=await rd.read();
+      if(done||me!==run||failed)break;
+      q.push(value);size+=value.length;pump();
+    }
+  }finally{clearInterval(timer);ctl.abort()}
+}
+
+async function send(p,o){
+  try{const r=await api(p,{method:'POST',...o});
+    if(r.status===401||r.status===429)showLogin((await r.json()).error);
+    else if(!r.ok)say((await r.json()).error,5000);
+  }catch(e){say("Can't reach the box.",3000)}
+}
+let last=0;
+function key(k){const n=Date.now();if(n-last<90)return;last=n;send('/api/key?k='+k)}
+document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>key(b.dataset.k));
+v.onclick=e=>{
+  if(v.paused){v.play().then(()=>say('')).catch(()=>{});return}
+  if(!v.videoWidth)return;
+  const r=v.getBoundingClientRect(),s=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);
+  const w=v.videoWidth*s,h=v.videoHeight*s;
+  const x=(e.clientX-r.left-(r.width-w)/2)/w,y=(e.clientY-r.top-(r.height-h)/2)/h;
+  if(x>=0&&x<=1&&y>=0&&y<=1)send('/api/tap?x='+x.toFixed(4)+'&y='+y.toFixed(4));
+};
+$('type').onsubmit=e=>{e.preventDefault();send('/api/text',{body:$('text').value})};
+const full=()=>document.fullscreenElement?document.exitFullscreen():$('stage').requestFullscreen&&$('stage').requestFullscreen();
+$('full').onclick=full;
+const keys={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'ok',Backspace:'back',h:'home',H:'home',' ':'playpause'};
+addEventListener('keydown',e=>{
+  if(!$('login').hidden||e.target.tagName==='INPUT'||e.ctrlKey||e.altKey||e.metaKey)return;
+  if(e.key==='f'||e.key==='F'){full();return}
+  if(keys[e.key]){e.preventDefault();if(document.activeElement)document.activeElement.blur();key(keys[e.key])}
+});
+</script></body></html>

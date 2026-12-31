@@ -12,7 +12,9 @@ class DiscoveryResponder(
     private val port: Int,
     private val name: String,
     private val controlPort: Int,
-    private val version: String
+    private val version: String,
+    private val word: String = "VSEECAST_DISCOVER",
+    private val app: String = "VseeCast"
 ) : Thread("VseeCast-Discovery") {
 
     @Volatile private var socket: DatagramSocket? = null
@@ -33,9 +35,9 @@ class DiscoveryResponder(
                 val packet = DatagramPacket(buf, buf.size)
                 s.receive(packet)
                 val msg = String(packet.data, 0, packet.length, Charsets.UTF_8).trim()
-                if (msg.startsWith("VSEECAST_DISCOVER")) {
+                if (msg.startsWith(word)) {
                     val reply = JSONObject()
-                        .put("app", "VseeCast")
+                        .put("app", app)
                         .put("name", name)
                         .put("port", controlPort)
                         .put("version", version)

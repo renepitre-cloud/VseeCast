@@ -2,7 +2,7 @@ name: Build VseeCast
 
 on:
   push:
-    branches: [main]
+    branches: [main, box-sharing]
   workflow_dispatch:
 
 permissions:
@@ -31,6 +31,43 @@ jobs:
           name: VseeCast-apk
           path: VseeCast.apk
 
+  test:
+    name: Emulator test (${{ matrix.name }})
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: TV box Android 14, api: 34, target: android-tv, arch: x86, profile: tv_1080p }
+          - { name: Phone Android 14, api: 34, target: google_apis, arch: x86_64, profile: pixel_6 }
+          - { name: Android 9 like Firestick, api: 28, target: default, arch: x86_64, profile: pixel }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: VseeCast-apk
+      - run: sudo apt-get update -q && sudo apt-get install -yq ffmpeg
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
+          script: python3 tests/emulator_test.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-output-${{ matrix.api }}-${{ matrix.target }}
+          path: test-output
+
   sender:
     name: Windows sender (EXE)
     runs-on: windows-latest
@@ -51,6 +88,7 @@ jobs:
   release:
     name: Publish release
     needs: [apk, sender]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

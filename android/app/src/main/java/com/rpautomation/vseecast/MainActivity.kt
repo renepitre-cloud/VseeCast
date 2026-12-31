@@ -2,11 +2,19 @@
 // Copyright (c) 2026 RPautomation
 package com.rpautomation.vseecast
 
+import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
@@ -35,8 +43,10 @@ class MainActivity : Activity() {
     companion object {
         const val CONTROL_PORT = 7878
         const val DISCOVERY_PORT = 7879
-        const val VERSION = "1.1"
+        const val VERSION = "1.2"
         private const val PREF_SERVER = "library_server"
+        private const val REQUEST_CAPTURE = 1
+        private const val REQUEST_SOUND = 2
     }
 
     /** What the screen is showing. */
@@ -47,6 +57,8 @@ class MainActivity : Activity() {
     private lateinit var addressView: TextView
     private lateinit var statusView: TextView
     private lateinit var browseButton: Button
+    private lateinit var shareButton: Button
+    private lateinit var shareInfo: TextView
     private lateinit var libraryView: View
     private lateinit var libTitle: TextView
     private lateinit var libPath: TextView
@@ -74,11 +86,8 @@ class MainActivity : Activity() {
 
     private val prefs by lazy { getSharedPreferences("vseecast", Context.MODE_PRIVATE) }
 
-    private val deviceName: String by lazy {
-        val maker = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
-        val model = Build.MODEL
-        if (model.startsWith(maker, ignoreCase = true)) model else "$maker $model"
-    }
+    private val deviceName: String by lazy { ShareService.deviceName() }
+    private var shareHeight = 720
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,6 +99,8 @@ class MainActivity : Activity() {
         addressView = findViewById(R.id.address)
         statusView = findViewById(R.id.status)
         browseButton = findViewById(R.id.browse)
+        shareButton = findViewById(R.id.share)
+        shareInfo = findViewById(R.id.shareInfo)
         libraryView = findViewById(R.id.library)
         libTitle = findViewById(R.id.libTitle)
         libPath = findViewById(R.id.libPath)
@@ -97,6 +108,12 @@ class MainActivity : Activity() {
 
         libraryServer = prefs.getString(PREF_SERVER, null)
         browseButton.setOnClickListener { openLibrary(null) }
+        shareButton.setOnClickListener { shareMenu() }
+        findViewById<Button>(R.id.watch).setOnClickListener { startActivity(Intent(this, ViewerActivity::class.java)) }
+        ShareService.listener = { error ->
+            refreshShare()
+            if (error != null && !isFinishing) AlertDialog.Builder(this).setMessage(error).setPositiveButton("OK", null).show()
+        }
         libList.setOnItemClickListener { _, _, position, _ -> onEntryChosen(position) }
 
         refreshAddress()
@@ -139,6 +156,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = true
         refreshAddress()
+        refreshShare()
     }
 
     override fun onPause() {
@@ -158,6 +176,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        ShareService.listener = null
         server?.close()
         discovery?.close()
         player?.release()
@@ -415,6 +434,86 @@ class MainActivity : Activity() {
                     }
                 })
             }
+    }
+
+    // ------------------------------------------------------- share this screen
+
+    private fun refreshShare() {
+        val on = ShareService.running
+        shareButton.text = if (on) "Sharing options" else "Share this screen"
+        shareInfo.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) {
+            shareInfo.text = "Sharing this screen   •   PIN ${ShareService.pin(this)}\n" +
+                "Phone or Firestick: open VseeCast, choose Watch my vSeeBox\n" +
+                "PC: open http://${NetUtil.localIpv4() ?: "this-device"}:${ShareService.PORT} in Chrome or Edge" +
+                if (RemoteControlService.instance == null) "\nRemote control is off — see Sharing options" else ""
+        }
+    }
+
+    private fun shareMenu() {
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        if (ShareService.running) {
+            items += "Stop sharing" to { ShareService.stop(this) }
+            items += "Make a new PIN" to { ShareService.newPin(this); refreshShare() }
+        } else {
+            items += "Start sharing (720p, recommended)" to { startSharing(720) }
+            items += "Start sharing (1080p, needs strong Wi-Fi)" to { startSharing(1080) }
+        }
+        items += (if (RemoteControlService.instance != null) "Remote control: on" else "Set up remote control") to { remoteHelp() }
+        AlertDialog.Builder(this).setTitle("Share this screen")
+            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.show()
+    }
+
+    private fun remoteHelp() {
+        AlertDialog.Builder(this).setTitle("Remote control")
+            .setMessage("To let your phone, Firestick or PC press buttons on this device, open Accessibility, " +
+                "choose VseeCast remote control and turn it on.\n\n" +
+                "Only viewers with the PIN can use it, and only while you are sharing.")
+            .setPositiveButton("Open settings") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: ActivityNotFoundException) {
+                    note("Open the device's Settings yourself and look for Accessibility.")
+                }
+            }
+            .setNegativeButton("Close", null).show()
+    }
+
+    private fun note(text: String) {
+        AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK", null).show()
+    }
+
+    private fun startSharing(height: Int) {
+        shareHeight = height
+        if (Build.VERSION.SDK_INT >= 29 &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            // Android files "sound from other apps" under the microphone permission. The mic itself is never used.
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_SOUND)
+        } else askCapture()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        // Without the permission, sharing still works but has no sound.
+        if (requestCode == REQUEST_SOUND) askCapture()
+    }
+
+    private fun askCapture() {
+        val m = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val i = if (Build.VERSION.SDK_INT >= 34)
+            m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        else m.createScreenCaptureIntent()
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQUEST_CAPTURE)
+        } catch (_: ActivityNotFoundException) {
+            note("This device doesn't have Android's screen sharing feature, so it can't be shared.")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_CAPTURE && resultCode == RESULT_OK && data != null)
+            ShareService.start(this, resultCode, data, shareHeight)
     }
 
     // ---------------------------------------------------------------- misc

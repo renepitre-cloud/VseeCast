@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_label">VseeCast remote control</string>
+    <string name="remote_description">Lets your phone, Firestick or PC press buttons on this device while VseeCast is sharing its screen. Only viewers who enter the PIN can use it.</string>
+</resources>
