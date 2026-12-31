@@ -137,6 +137,8 @@ if sdk >= 29:
     check("sound is captured", bool(m) and float(m[1]) > -50, m and m[1])
 else:
     check("no sound track before Android 10", "audio" not in st)
+print("  streams:", {k: v.get("nb_read_frames") for k, v in st.items()})
+print("  app log:", *adb("logcat", "-d", "-s", "VseeCast:I", "AudioRecord:W", "AudioFlinger:W").splitlines()[-25:], sep="\n    ", flush=True)
 err = sh("ffmpeg", "-v", "error", "-i", p, "-f", "null", "-")
 err = "\n".join(l for l in err.splitlines() if "to muxer" not in l and "Last message repeated" not in l)  # ffmpeg's own output rounding
 check("stream decodes without errors", not err.strip(), err[:200])

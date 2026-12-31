@@ -28,7 +28,10 @@ class StreamHub(@Volatile var audioExpected: Boolean, private val requestKeyfram
     val viewerCount: Int get() = viewers.size
 
     fun setVideo(c: Fmp4.VideoConfig) { video = c }
-    fun setAudio(c: Fmp4.AudioConfig) { audio = c }
+    fun setAudio(c: Fmp4.AudioConfig) { audio = c; audioExpected = true }
+
+    /** Sound isn't available: new viewers get picture only instead of waiting for it. */
+    fun noAudio() { audio = null; audioExpected = false }
 
     fun onVideo(annexB: ByteArray, ptsUs: Long, key: Boolean) {
         val data = Fmp4.toLengthPrefixed(annexB)

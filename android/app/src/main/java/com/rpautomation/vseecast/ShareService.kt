@@ -146,12 +146,7 @@ class ShareService : Service() {
         display = p.createVirtualDisplay("VseeCast", size * 16 / 9, size, 320,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, enc.input, null, null)
 
-        if (wantAudio && Build.VERSION.SDK_INT >= 29) {
-            try { audio = AudioEncoder(p, h) } catch (e: Exception) {
-                Log.w(TAG, "no sound", e)
-                h.audioExpected = false
-            }
-        }
+        if (wantAudio) startSound(p, h, 1)
 
         @Suppress("DEPRECATION")
         screen = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(
@@ -195,6 +190,21 @@ class ShareService : Service() {
             multicast = w.createMulticastLock("VseeCast:share").apply { acquire() }
         } catch (_: Exception) {
             // Ethernet-only box.
+        }
+    }
+
+    /** Android's audio service can be briefly busy or restart, so keep trying. */
+    private fun startSound(p: MediaProjection, h: StreamHub, attempt: Int) {
+        if (Build.VERSION.SDK_INT < 29 || h.closed) return
+        audio?.stop()
+        audio = null
+        try {
+            audio = AudioEncoder(p, h) { main.post { startSound(p, h, 1) } }
+            Log.i(TAG, "sound capture started, attempt $attempt")
+        } catch (e: Exception) {
+            Log.w(TAG, "no sound, attempt $attempt", e)
+            if (attempt == 5) h.noAudio()
+            main.postDelayed({ startSound(p, h, attempt + 1) }, if (attempt < 5) 500 else 10_000)
         }
     }
 

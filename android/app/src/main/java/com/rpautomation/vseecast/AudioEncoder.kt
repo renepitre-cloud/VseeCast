@@ -15,7 +15,7 @@ import android.util.Log
 import kotlin.concurrent.thread
 
 @SuppressLint("MissingPermission") // ShareService checks RECORD_AUDIO first.
-class AudioEncoder(projection: MediaProjection, private val hub: StreamHub) {
+class AudioEncoder(projection: MediaProjection, private val hub: StreamHub, private val onDied: () -> Unit) {
 
     private companion object {
         const val RATE = 48_000
@@ -57,7 +57,9 @@ class AudioEncoder(projection: MediaProjection, private val hub: StreamHub) {
             throw e
         }
         worker = thread(name = "VseeCast-AAC") {
-            try { loop() } catch (e: Exception) { if (running) Log.e("VseeCast", "audio", e) }
+            try { loop() } catch (e: Exception) {
+                if (running) { Log.e("VseeCast", "sound stopped", e); onDied() }
+            }
         }
     }
 
@@ -82,6 +84,7 @@ class AudioEncoder(projection: MediaProjection, private val hub: StreamHub) {
             var busy = false
             if (filled < CHUNK) {
                 val n = record.read(chunk, filled, CHUNK - filled, AudioRecord.READ_NON_BLOCKING)
+                if (n < 0) error("sound capture error $n")
                 if (n > 0) { filled += n; busy = true }
                 val due = (System.nanoTime() / 1000 - startUs) * RATE / 1_000_000
                 if (filled < CHUNK && due - fed > MAX_LAG) {
