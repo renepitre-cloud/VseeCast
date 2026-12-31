@@ -88,7 +88,7 @@ print(adb("install", "-r", "-g", "VseeCast.apk"))
 adb("shell", "appops", "set", PKG, "PROJECT_MEDIA", "allow")
 adb("shell", "settings", "put", "secure", "enabled_accessibility_services", f"{PKG}/{PKG}.RemoteControlService")
 adb("shell", "settings", "put", "secure", "accessibility_enabled", "1")
-for p in (7878, 7890):
+for p in (7878, 7890, 7882):
     adb("forward", f"tcp:{p}", f"tcp:{p}")
 
 # A test video with a loud tone, served from the host.
