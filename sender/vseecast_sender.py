@@ -23,8 +23,9 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "VseeCast Sender"
-VERSION = "1.4"
+VERSION = "1.5"
 MANAGE_PORT = 7882     # add-apps / debug page the box serves
+LATEST_APK_URL = "https://github.com/renepitre-cloud/VseeCast/releases/latest/download/VseeCast.apk"
 CONTROL_PORT = 7878      # VseeCast app on the box
 DISCOVERY_PORT = 7879    # UDP discovery on the box
 STREAM_PORT = 8090       # this PC serves the video here (falls back to 8091-8099)
@@ -926,6 +927,7 @@ def run_gui():
             ttk.Button(rec, text="Channels and timers", command=self.open_timers).grid(row=0, column=2, **pad)
             ttk.Button(rec, text="Open recordings", command=self.open_recordings).grid(row=0, column=3, **pad)
             ttk.Button(rec, text="Add apps / Debug box", command=self.open_manage).grid(row=0, column=4, **pad)
+            ttk.Button(rec, text="Update box to latest", command=self.update_box_from_github).grid(row=0, column=5, **pad)
             self.rec_status = tk.StringVar(value="")
             ttk.Label(rec, textvariable=self.rec_status, foreground="#1E6FB8").grid(row=1, column=0, columnspan=4, sticky="w", **pad)
             rec.columnconfigure(1, weight=1)
@@ -1150,6 +1152,50 @@ def run_gui():
                 messagebox.showinfo(APP_NAME, "Pick or find your box first.")
                 return
             webbrowser.open(f"http://{ip}:{MANAGE_PORT}/")
+
+        def update_box_from_github(self):
+            # One click: download the newest VseeCast release and send it to the
+            # box. The box still shows its Install prompt to confirm.
+            self.save_config()
+            ip = self.box_ip()
+            pin = self.pin_var.get().strip()
+            if not ip:
+                messagebox.showinfo(APP_NAME, "Pick or find your box first.")
+                return
+            if len(pin) != 6:
+                messagebox.showinfo(APP_NAME, "Type the 6-digit PIN shown on the box first.")
+                return
+            if not messagebox.askyesno(APP_NAME, "Download the latest VseeCast release and send it to the box?\n\n"
+                                       "You'll confirm Install on the box screen with the remote."):
+                return
+            self.rec_status.set("Downloading latest VseeCast…")
+            threading.Thread(target=self._update_worker, args=(ip, pin), daemon=True).start()
+
+        def _update_worker(self, ip, pin):
+            try:
+                req = urllib.request.Request(LATEST_APK_URL, headers={"User-Agent": APP_NAME})
+                with urllib.request.urlopen(req, timeout=120) as r:   # follows GitHub's redirect to the asset
+                    apk = r.read()
+                if len(apk) < 100_000:
+                    raise ValueError("that download doesn't look like an APK")
+                self.after(0, lambda: self.rec_status.set(f"Sending {len(apk) // 1048576} MB to the box…"))
+                self.push_apk_to_box(ip, pin, "VseeCast.apk", apk)
+                self.after(0, lambda: (self.rec_status.set("Sent — confirm Install on the box."),
+                                       messagebox.showinfo(APP_NAME,
+                                           "Sent to the box. Confirm Install on the box screen with the remote.")))
+            except Exception as e:
+                self.after(0, lambda e=e: (self.rec_status.set("Update failed."),
+                                           messagebox.showerror(APP_NAME, f"Couldn't update the box:\n{e}")))
+
+        def push_apk_to_box(self, ip, pin, name, data):
+            url = f"http://{ip}:{MANAGE_PORT}/api/install?name={urllib.parse.quote(name)}"
+            req = urllib.request.Request(url, data=data, method="POST",
+                                         headers={"X-VseeCast-Pin": pin,
+                                                  "Content-Type": "application/octet-stream"})
+            with _OPENER.open(req, timeout=180) as r:   # _OPENER skips any system proxy for the LAN
+                body = r.read().decode("utf-8", "replace")
+            if '"ok":true' not in body:
+                raise RuntimeError(body or "the box refused the upload")
 
         # ---- media library
         def choose_library(self):

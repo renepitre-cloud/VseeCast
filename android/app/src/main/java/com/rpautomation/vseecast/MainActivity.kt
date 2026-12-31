@@ -49,7 +49,7 @@ class MainActivity : Activity() {
         const val CONTROL_PORT = 7878
         const val DISCOVERY_PORT = 7879
         const val MANAGE_PORT = 7882
-        const val VERSION = "1.4"
+        const val VERSION = "1.5"
         private const val PREF_SERVER = "library_server"
         private const val REQUEST_CAPTURE = 1
         private const val REQUEST_SOUND = 2
