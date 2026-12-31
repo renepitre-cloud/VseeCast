@@ -49,7 +49,7 @@ class MainActivity : Activity() {
         const val CONTROL_PORT = 7878
         const val DISCOVERY_PORT = 7879
         const val MANAGE_PORT = 7882
-        const val VERSION = "1.5"
+        const val VERSION = "1.6"
         private const val PREF_SERVER = "library_server"
         private const val REQUEST_CAPTURE = 1
         private const val REQUEST_SOUND = 2
@@ -562,6 +562,7 @@ class MainActivity : Activity() {
             items += "Start sharing (1080p, needs strong Wi-Fi)" to { startSharing(1080) }
         }
         items += (if (RemoteControlService.instance != null) "Remote control: on" else "Set up remote control") to { remoteHelp() }
+        items += "ADB debugging" to { adbHelp() }
         AlertDialog.Builder(this).setTitle("Share this screen")
             .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.show()
     }
@@ -579,6 +580,49 @@ class MainActivity : Activity() {
                 }
             }
             .setNegativeButton("Close", null).show()
+    }
+
+    // ------------------------------------------------------- ADB help
+
+    /** Android doesn't let an app turn ADB on, so this shows its state and opens the right settings. */
+    private fun adbHelp() {
+        Thread {
+            // Is something already listening for network ADB on this device?
+            val network = try {
+                java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", 5555), 700) }
+                true
+            } catch (_: Exception) { false }
+            runOnUiThread { if (!isFinishing) showAdb(network) }
+        }.start()
+    }
+
+    private fun showAdb(network: Boolean) {
+        fun on(name: String) = Settings.Global.getInt(contentResolver, name, 0) == 1
+        val developer = on(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)
+        val adb = on(Settings.Global.ADB_ENABLED)
+        val ip = NetUtil.localIpv4() ?: "this-device"
+        val status = "Developer options: ${if (developer) "on" else "off"}\n" +
+            "USB debugging: ${if (adb) "on" else "off"}\n" +
+            "Network debugging (port 5555): ${if (network) "on" else "off"}\n\n"
+        val next = when {
+            network -> "On your PC, run:\nadb connect $ip:5555\n\nThen choose Allow on this screen. Turn debugging off again when you're finished."
+            developer -> "Open Developer options and turn on USB debugging, then Network or Wireless debugging."
+            else -> "Open About, select the Build number 7 times, then come back here and open Developer options."
+        }
+        VLog.add("ADB status: developer=$developer usb=$adb network=$network")
+        AlertDialog.Builder(this).setTitle("ADB debugging").setMessage(status + next)
+            .setPositiveButton("Developer options") { _, _ -> openSettings(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS) }
+            .setNeutralButton("About") { _, _ -> openSettings(Settings.ACTION_DEVICE_INFO_SETTINGS) }
+            .setNegativeButton("Close", null).show()
+    }
+
+    private fun openSettings(action: String) {
+        try {
+            startActivity(Intent(action))
+        } catch (e: RuntimeException) {
+            VLog.add("Settings page not available: $action (${e.javaClass.simpleName})")
+            note("This device doesn't offer that settings page. The maker may have removed it.")
+        }
     }
 
     private fun note(text: String) {

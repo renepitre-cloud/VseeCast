@@ -224,6 +224,15 @@ adb("shell", "input", "keyevent", "82"); time.sleep(2); shot("6-viewer-remote")
 
 if sdk >= 29 and tap("Channels and timers", 20):
     time.sleep(12); shot("7-recordings")
+if sdk >= 29:
+    adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(5)
+    if tap("Sharing options") and tap("ADB debugging"):
+        time.sleep(3); shot("8-adb")
+        check("ADB screen shows the status", "USB debugging: on" in ui())
+        check("opens Developer options", tap("Developer options", 8) or tap("DEVELOPER OPTIONS", 3))
+        time.sleep(4); check("Developer options is on screen", "settings" in resumed().lower(), resumed()[:120])
+    else:
+        check("ADB menu item", False)
 shots = sorted(f for f in os.listdir(OUT) if f.endswith(".png") and os.path.getsize(f"{OUT}/{f}"))
 if shots:  # small contact sheet in the log, for a quick look without downloading
     args = [x for f in shots for x in ("-i", f"{OUT}/{f}")]

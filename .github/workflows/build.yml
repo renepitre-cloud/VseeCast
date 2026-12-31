@@ -2,7 +2,7 @@ name: Build VseeCast
 
 on:
   push:
-    branches: [main]
+    branches: [main, adb-help]
   workflow_dispatch:
 
 permissions:

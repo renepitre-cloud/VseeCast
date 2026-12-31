@@ -11,8 +11,8 @@ android {
         applicationId = "com.rpautomation.vseecast"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
     }
 
     // One fixed key so every build (local or GitHub Actions) can update the
