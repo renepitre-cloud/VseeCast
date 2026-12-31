@@ -39,11 +39,11 @@ def ui():
     return x
 
 
-def tap(text, wait=20):
+def tap(text, wait=20, exact=False):
     end = time.time() + wait
     while time.time() < end:
         x = ui()
-        m = re.search(r'text="' + re.escape(text) + r'[^"]*"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+        m = re.search(r'text="' + re.escape(text) + (r'"' if exact else r'[^"]*"') + r'[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
         if m:
             a, b, c, d = map(int, m.groups())
             adb("shell", "input", "tap", str((a + c) // 2), str((b + d) // 2))
@@ -279,7 +279,7 @@ if sdk >= 29:
     if tap("Sharing options") and tap("ADB debugging"):
         time.sleep(3); shot("8-adb")
         check("ADB screen shows the status", "USB debugging: on" in ui())
-        check("opens Developer options", tap("Developer options", 8) or tap("DEVELOPER OPTIONS", 3))
+        check("opens Developer options", tap("Developer options", 8, True) or tap("DEVELOPER OPTIONS", 3, True))
         time.sleep(4); check("Developer options is on screen", "settings" in resumed().lower(), resumed()[:120])
     else:
         check("ADB menu item", False)

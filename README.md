@@ -101,6 +101,10 @@ At the start time (one minute early) the box reopens the app, repeats the taught
 - If the TV app changes its layout or channel order, teach that channel again.
 - About 2 GB an hour at 720p, 3.7 GB at 1080p.
 
+## ADB debugging
+
+**Share this screen > ADB debugging** shows whether ADB is on and opens Developer options or About. Android doesn't let an app switch ADB on by itself, and some boxes have those pages removed. Turn debugging off when you're finished.
+
 ## Control API (for your other apps)
 
 You can drive the TV app from anything on the network:
