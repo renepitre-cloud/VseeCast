@@ -30,11 +30,19 @@ def shot(name):
         f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=60).stdout)
 
 
-def tap(text, wait=15):
+def ui():
+    adb("shell", "rm", "-f", "/sdcard/u.xml")
+    msg = adb("shell", "uiautomator", "dump", "/sdcard/u.xml")
+    x = adb("shell", "cat", "/sdcard/u.xml")
+    if "<node" not in x:
+        print("  uiautomator:", msg.strip()[:200], flush=True)
+    return x
+
+
+def tap(text, wait=20):
     end = time.time() + wait
     while time.time() < end:
-        adb("shell", "uiautomator", "dump", "/sdcard/u.xml")
-        x = adb("shell", "cat", "/sdcard/u.xml")
+        x = ui()
         m = re.search(r'text="' + re.escape(text) + r'[^"]*"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
         if m:
             a, b, c, d = map(int, m.groups())
@@ -96,8 +104,7 @@ if http_req("/api/info")[0] != 200:   # consent dialog, if it wasn't skipped
 shot("3-sharing")
 code, info = http_req("/api/info")
 check("share server answers", code == 200, info)
-adb("shell", "uiautomator", "dump", "/sdcard/u.xml")
-pin = (re.search(r"PIN (\d+)", adb("shell", "cat", "/sdcard/u.xml")) or [None, ""])[1]
+pin = (re.search(r"PIN (\d+)", ui()) or [None, ""])[1]
 check("PIN is 6 digits", len(pin) == 6)
 check("stream refused without PIN", http_req("/live.mp4")[0] == 401)
 check("stream refused with wrong PIN", http_req("/live.mp4", "x")[0] == 401)
@@ -105,7 +112,12 @@ check("stream refused with wrong PIN", http_req("/live.mp4", "x")[0] == 401)
 _, st = record("still-screen", pin, 8)
 check("still screen has video", int(st.get("video", {}).get("nb_read_frames", 0)) > 30, st.get("video", {}).get("nb_read_frames"))
 
-print(http_req("/play?url=http%3A%2F%2F10.0.2.2%3A8000%2Ftone.mp4", port=7878)); time.sleep(8)
+print(http_req("/play?url=http%3A%2F%2F10.0.2.2%3A8000%2Ftone.mp4", port=7878))
+for _ in range(20):
+    time.sleep(2)
+    if '"playing"' in http_req("/info", port=7878)[1]:
+        break
+print(http_req("/info", port=7878))
 p, st = record("moving-video", pin, 12)
 check("moving video", int(st.get("video", {}).get("nb_read_frames", 0)) > 40, st.get("video", {}).get("nb_read_frames"))
 if sdk >= 29:
@@ -114,6 +126,7 @@ if sdk >= 29:
 else:
     check("no sound track before Android 10", "audio" not in st)
 err = sh("ffmpeg", "-v", "error", "-i", p, "-f", "null", "-")
+err = "\n".join(l for l in err.splitlines() if "to muxer" not in l)  # ffmpeg's own output rounding
 check("stream decodes without errors", not err.strip(), err[:200])
 
 for k in ("back", "home", "volup", "playpause") + (("down", "right", "ok") if sdk >= 33 else ()):
@@ -129,10 +142,14 @@ for k in ("back", "home", "volup", "playpause") + (("down", "right", "ok") if sd
 check("tap", http_req("/api/tap?x=0.5&y=0.5", pin, "POST")[0] == 200)
 
 adb("logcat", "-c")
-print(adb("shell", "am", "start", "-n", f"{PKG}/.ViewerActivity", "--es", "host", "127.0.0.1", "--es", "pin", pin))
-time.sleep(15); shot("4-viewer")
+adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(4)
+check("open viewer", tap("Watch my vSeeBox"))
+check("not-found message", tap("Enter address", 30) or tap("ENTER ADDRESS", 5))
+time.sleep(2); adb("shell", "input", "text", "127.0.0.1"); adb("shell", "input", "keyevent", "111"); time.sleep(1); tap("OK", 10)
+time.sleep(4); adb("shell", "input", "text", pin); shot("4-pin"); adb("shell", "input", "keyevent", "111"); time.sleep(1); tap("OK", 10)
+time.sleep(12); shot("5-viewer")
 check("viewer shows the stream", "viewer: first frame" in adb("logcat", "-d", "-s", "VseeCast"))
-adb("shell", "input", "keyevent", "82"); time.sleep(2); shot("5-viewer-remote")
+adb("shell", "input", "keyevent", "82"); time.sleep(2); shot("6-viewer-remote")
 
 shots = sorted(f for f in os.listdir(OUT) if f.endswith(".png") and os.path.getsize(f"{OUT}/{f}"))
 if shots:  # small contact sheet in the log, for a quick look without downloading
