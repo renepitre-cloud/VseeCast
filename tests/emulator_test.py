@@ -190,11 +190,12 @@ post("/api/plan/record", {"on": False}); time.sleep(5); rec.stop()
 saved = [n for n in os.listdir(OUT) if n.startswith("CI show") and n.endswith(".mp4")]
 check("recording saved on the PC", len(saved) == 1, saved)
 
+http_req("/api/key?k=home", pin, "POST"); time.sleep(5)  # leave the settings app before tapping
 check("tap", http_req("/api/tap?x=0.5&y=0.5", pin, "POST")[0] == 200)
 
 adb("logcat", "-c")
 if sdk >= 29:
-    adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(4)
+    adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(6)
     check("open viewer", tap("Watch my vSeeBox"))
     time.sleep(5); x = ui()
     if "PIN shown" not in x:
