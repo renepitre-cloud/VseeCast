@@ -23,7 +23,8 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "VseeCast Sender"
-VERSION = "1.3"
+VERSION = "1.4"
+MANAGE_PORT = 7882     # add-apps / debug page the box serves
 CONTROL_PORT = 7878      # VseeCast app on the box
 DISCOVERY_PORT = 7879    # UDP discovery on the box
 STREAM_PORT = 8090       # this PC serves the video here (falls back to 8091-8099)
@@ -924,6 +925,7 @@ def run_gui():
             ttk.Entry(rec, textvariable=self.pin_var, width=10).grid(row=0, column=1, sticky="w", **pad)
             ttk.Button(rec, text="Channels and timers", command=self.open_timers).grid(row=0, column=2, **pad)
             ttk.Button(rec, text="Open recordings", command=self.open_recordings).grid(row=0, column=3, **pad)
+            ttk.Button(rec, text="Add apps / Debug box", command=self.open_manage).grid(row=0, column=4, **pad)
             self.rec_status = tk.StringVar(value="")
             ttk.Label(rec, textvariable=self.rec_status, foreground="#1E6FB8").grid(row=1, column=0, columnspan=4, sticky="w", **pad)
             rec.columnconfigure(1, weight=1)
@@ -1138,6 +1140,16 @@ def run_gui():
             folder = self.recordings_folder()
             if os.path.isdir(folder) and os.name == "nt":
                 os.startfile(folder)
+
+        def open_manage(self):
+            # Opens the box's add-apps / debug page in your browser. Upload an
+            # APK there and confirm Install on the box; also lists apps and logs.
+            self.save_config()
+            ip = self.box_ip()
+            if not ip:
+                messagebox.showinfo(APP_NAME, "Pick or find your box first.")
+                return
+            webbrowser.open(f"http://{ip}:{MANAGE_PORT}/")
 
         # ---- media library
         def choose_library(self):

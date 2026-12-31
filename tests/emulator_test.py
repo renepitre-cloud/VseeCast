@@ -124,6 +124,13 @@ check("PIN is 6 digits", len(pin) == 6)
 check("stream refused without PIN", http_req("/live.mp4")[0] == 401)
 check("stream refused with wrong PIN", http_req("/live.mp4", "x")[0] == 401)
 
+# ---- manage / add-apps server (port 7882)
+check("manage info answers", http_req("/api/info", port=7882)[0] == 200)
+check("manage apps refused without PIN", http_req("/api/apps", port=7882)[0] == 401)
+mcode, mbody = http_req("/api/apps", pin, port=7882)
+check("manage apps with PIN lists apps", mcode == 200 and '"apps"' in mbody, mbody[:120])
+check("manage install needs POST", http_req("/api/install", pin, port=7882)[0] == 405)
+
 _, st = record("still-screen", pin, 8)
 check("still screen has video", int(st.get("video", {}).get("nb_read_frames", 0)) > 30, st.get("video", {}).get("nb_read_frames"))
 

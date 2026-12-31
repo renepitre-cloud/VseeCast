@@ -5,10 +5,13 @@ package com.rpautomation.vseecast
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
@@ -35,7 +38,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.PlayerView
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InputStream
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -43,7 +48,8 @@ class MainActivity : Activity() {
     companion object {
         const val CONTROL_PORT = 7878
         const val DISCOVERY_PORT = 7879
-        const val VERSION = "1.3"
+        const val MANAGE_PORT = 7882
+        const val VERSION = "1.4"
         private const val PREF_SERVER = "library_server"
         private const val REQUEST_CAPTURE = 1
         private const val REQUEST_SOUND = 2
@@ -67,6 +73,7 @@ class MainActivity : Activity() {
     private var player: ExoPlayer? = null
     private var playerIsLive = false
     private var server: ControlServer? = null
+    private var installServer: InstallServer? = null
     private var discovery: DiscoveryResponder? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private val io = Executors.newSingleThreadExecutor()
@@ -150,6 +157,100 @@ class MainActivity : Activity() {
         }).also { it.start() }
 
         discovery = DiscoveryResponder(DISCOVERY_PORT, deviceName, CONTROL_PORT, VERSION).also { it.start() }
+
+        installServer = InstallServer(MANAGE_PORT, { ShareService.pin(this) }, installCallbacks).also {
+            try { it.start(); VLog.add("Manage/debug server on :$MANAGE_PORT") }
+            catch (e: Exception) { VLog.add("Manage server failed: ${e.message}") }
+        }
+    }
+
+    // ----------------------------------------------- add apps from PC + debug
+
+    private val installCallbacks = object : InstallServer.Callbacks {
+        override fun page(): ByteArray = try {
+            assets.open("manage.html").use { it.readBytes() }
+        } catch (_: Exception) { "VseeCast manage page missing".toByteArray() }
+
+        override fun info(): String = JSONObject()
+            .put("name", deviceName)
+            .put("model", Build.MODEL)
+            .put("android", Build.VERSION.RELEASE)
+            .put("version", VERSION)
+            .put("ip", NetUtil.localIpv4() ?: "no network")
+            .toString()
+
+        override fun apps(): String {
+            val pm = packageManager
+            val found = LinkedHashMap<String, String>()
+            for (cat in listOf(Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER)) {
+                val query = Intent(Intent.ACTION_MAIN).addCategory(cat)
+                for (ri in pm.queryIntentActivities(query, 0)) {
+                    val pkg = ri.activityInfo.packageName
+                    if (pkg == packageName) continue
+                    found.getOrPut(pkg) { runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg) }
+                }
+            }
+            val arr = JSONArray()
+            found.forEach { (pkg, label) -> arr.put(JSONObject().put("pkg", pkg).put("label", label)) }
+            return JSONObject().put("apps", arr).toString()
+        }
+
+        override fun log(): String = VLog.dump()
+
+        override fun install(name: String, size: Long, input: InputStream): String? = try {
+            VLog.add("Receiving $name (${size / 1_048_576} MB) from PC")
+            val installer = packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            runCatching { params.setSize(size) }
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                session.openWrite("base.apk", 0, size).use { os ->
+                    val buf = ByteArray(65536)
+                    var left = size
+                    while (left > 0) {
+                        val r = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                        if (r < 0) throw java.io.IOException("upload cut short")
+                        os.write(buf, 0, r)
+                        left -= r
+                    }
+                    session.fsync(os)
+                }
+                val intent = Intent(this@MainActivity, InstallReceiver::class.java)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                val pending = PendingIntent.getBroadcast(this@MainActivity, sessionId, intent, flags)
+                session.commit(pending.intentSender)
+            }
+            VLog.add("Upload done — confirm Install on the box")
+            null
+        } catch (e: Exception) {
+            VLog.add("Install error: ${e.message}")
+            "Couldn't start install: ${e.message}"
+        }
+
+        override fun open(pkg: String): String? {
+            val pm = packageManager
+            val launch = (runCatching { pm.getLeanbackLaunchIntentForPackage(pkg) }.getOrNull())
+                ?: pm.getLaunchIntentForPackage(pkg)
+                ?: return "That app has no launch screen"
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runOnUiThread {
+                runCatching { startActivity(launch); VLog.add("Opened $pkg") }
+                    .onFailure { VLog.add("Open failed: ${it.message}") }
+            }
+            return null
+        }
+
+        override fun uninstall(pkg: String): String? {
+            if (pkg == packageName) return "VseeCast can't uninstall itself"
+            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runOnUiThread {
+                runCatching { startActivity(intent); VLog.add("Uninstall prompt: $pkg") }
+                    .onFailure { VLog.add("Uninstall failed: ${it.message}") }
+            }
+            return null
+        }
     }
 
     override fun onResume() {
@@ -178,6 +279,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         ShareService.listener = null
         server?.close()
+        installServer?.close()
         discovery?.close()
         player?.release()
         player = null
@@ -520,7 +622,9 @@ class MainActivity : Activity() {
 
     private fun refreshAddress() {
         val ip = NetUtil.localIpv4()
-        addressView.text = if (ip != null) "$deviceName  •  $ip" else "$deviceName  •  no network"
+        addressView.text = if (ip != null)
+            "$deviceName  •  $ip\nAdd apps from PC: http://$ip:$MANAGE_PORT   •   PIN ${ShareService.pin(this)}"
+        else "$deviceName  •  no network"
     }
 
     private fun statusJson(): String = JSONObject()

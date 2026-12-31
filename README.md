@@ -121,6 +121,35 @@ GET http://<pc-ip>:8100/media/Movies/film.mkv  -> the file (supports seeking)
 
 For example, TableCast or OBS could send a stream URL straight to the TV.
 
+## Add apps to the box from your PC, and debug
+
+The box runs a small manage/debug page on port **7882**. Open it in a PC browser
+at `http://<box-ip>:7882`, or press **Add apps / Debug box** in VseeCast Sender.
+Enter the PIN the box shows (same PIN as sharing).
+
+From that page you can:
+
+- **Add an app** — choose or drop an `.apk`; it uploads to the box, then the box
+  shows Android's normal **Install?** prompt. Confirm it on the box with the remote.
+- **See the apps on the box** and **Open** or **Uninstall** any of them (uninstall
+  also asks you to confirm on the box).
+- **Read VseeCast's own log** and the box's model, Android version and IP.
+
+```
+GET  http://<box-ip>:7882/                 -> the manage page
+GET  http://<box-ip>:7882/api/info         -> device info JSON (no PIN)
+GET  http://<box-ip>:7882/api/apps         -> apps on the box (PIN header)
+GET  http://<box-ip>:7882/api/log          -> VseeCast log (PIN header)
+POST http://<box-ip>:7882/api/install?name=x.apk   -> APK in the body (PIN header)
+POST http://<box-ip>:7882/api/open?pkg=...         -> launch an app (PIN header)
+POST http://<box-ip>:7882/api/uninstall?pkg=...    -> uninstall prompt (PIN header)
+```
+
+All actions send the PIN in an `X-VseeCast-Pin` header. Because the vSeeBox has no
+Developer options, VseeCast installs apps the only way a normal app can — through the
+system installer, which asks you to confirm each one on the box. It can't silently
+push apps or turn on ADB; that needs Developer options, which this firmware hides.
+
 ## Troubleshooting
 
 - **"Not open on the TV":** VseeCast has to be on screen. Android 14 doesn't let apps jump to the front by themselves.
