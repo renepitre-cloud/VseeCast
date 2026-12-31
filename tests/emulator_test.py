@@ -100,7 +100,8 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 # A slow emulator can show "System UI isn't responding" right after booting; that isn't our app.
 adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
 time.sleep(15)
-tap("Wait", 3)
+if sdk >= 29:  # on Android 9 an early screen dump breaks the later ones
+    tap("Wait", 3)
 adb("logcat", "-c")
 adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity"); time.sleep(8)
 shot("1-home")
