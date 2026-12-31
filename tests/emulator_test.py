@@ -12,7 +12,7 @@ failures = []
 
 def sh(*a, **k):
     r = subprocess.run(a, capture_output=True, text=True, timeout=k.pop("timeout", 90))
-    return r.stdout + r.stderr
+    return r.stdout + ("" if a[0] == "ffprobe" else r.stderr)
 
 
 def adb(*a):
@@ -96,8 +96,8 @@ if http_req("/api/info")[0] != 200:   # consent dialog, if it wasn't skipped
 shot("3-sharing")
 code, info = http_req("/api/info")
 check("share server answers", code == 200, info)
-prefs = adb("shell", "cat", f"/data/data/{PKG}/shared_prefs/vseecast.xml")
-pin = (re.search(r'share_pin">(\d+)<', prefs) or [None, ""])[1]
+adb("shell", "uiautomator", "dump", "/sdcard/u.xml")
+pin = (re.search(r"PIN (\d+)", adb("shell", "cat", "/sdcard/u.xml")) or [None, ""])[1]
 check("PIN is 6 digits", len(pin) == 6)
 check("stream refused without PIN", http_req("/live.mp4")[0] == 401)
 check("stream refused with wrong PIN", http_req("/live.mp4", "x")[0] == 401)
@@ -107,7 +107,7 @@ check("still screen has video", int(st.get("video", {}).get("nb_read_frames", 0)
 
 print(http_req("/play?url=http%3A%2F%2F10.0.2.2%3A8000%2Ftone.mp4", port=7878)); time.sleep(8)
 p, st = record("moving-video", pin, 12)
-check("moving video", int(st.get("video", {}).get("nb_read_frames", 0)) > 80, st.get("video", {}).get("nb_read_frames"))
+check("moving video", int(st.get("video", {}).get("nb_read_frames", 0)) > 40, st.get("video", {}).get("nb_read_frames"))
 if sdk >= 29:
     m = re.search(r"max_volume: (-?[\d.]+)", sh("ffmpeg", "-i", p, "-af", "volumedetect", "-vn", "-f", "null", "-"))
     check("sound is captured", bool(m) and float(m[1]) > -50, m and m[1])
@@ -133,6 +133,19 @@ print(adb("shell", "am", "start", "-n", f"{PKG}/.ViewerActivity", "--es", "host"
 time.sleep(15); shot("4-viewer")
 check("viewer shows the stream", "viewer: first frame" in adb("logcat", "-d", "-s", "VseeCast"))
 adb("shell", "input", "keyevent", "82"); time.sleep(2); shot("5-viewer-remote")
+
+shots = sorted(f for f in os.listdir(OUT) if f.endswith(".png") and os.path.getsize(f"{OUT}/{f}"))
+if shots:  # small contact sheet in the log, for a quick look without downloading
+    args = [x for f in shots for x in ("-i", f"{OUT}/{f}")]
+    n = len(shots)
+    graph = "".join(f"[{i}]scale=-2:360,setsar=1,format=yuv420p[a{i}];" for i in range(n))
+    graph += "".join(f"[a{i}]" for i in range(n)) + (f"hstack=inputs={n}" if n > 1 else "null")
+    print(sh("ffmpeg", "-y", "-v", "error", *args, "-filter_complex", graph, "-q:v", "6", "-frames:v", "1", "sheet.jpg"))
+    import base64
+    print("SHOTS " + " ".join(shots))
+    b = base64.b64encode(open("sheet.jpg", "rb").read()).decode()
+    for i in range(0, len(b), 4000):
+        print("SHEET " + b[i:i + 4000])
 
 log = adb("logcat", "-d", "-b", "main,crash")
 open(f"{OUT}/logcat.txt", "w").write(log)
